@@ -1,0 +1,71 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Heavyweight AI Models & Weights
+models_cache/
+*.pt
+*.pth
+*.onnx
+*.engine
+*.bin
+*.weights
+*.safetensors
+rtdetr-x.pt
+
+# Video & Large Media Files
+test Videos/
+test_videos/
+videos/
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.wmv
+*.flv
+*.webm
+
+# Output Reports, Logs, & Results
+output_reports/
+Results/
+logs/
+*.log
+*.tvproj
+tests/tmp_test_output/
+
+# IDE & OS Files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
