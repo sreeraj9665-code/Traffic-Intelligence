@@ -218,7 +218,7 @@ class VideoWorker(QThread):
             # 2. ROI Filter
             filtered_dets = self.roi_engine.filter_detections(raw_dets)
             
-            # 3. Persistent Tracker (ByteTrack / Kalman)
+            # 3. Persistent Tracker (Kalman / Association)
             tracked_dets = self.tracker_engine.update(filtered_dets)
             
             # 4. Line Crossing & Zone Count

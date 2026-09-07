@@ -2,6 +2,22 @@ import os
 import sys
 import logging
 from pathlib import Path
+from PySide6.QtCore import QObject, Signal
+
+
+class LogEmitter(QObject):
+    log_message = Signal(str, str)  # (message_text, log_level)
+
+log_emitter = LogEmitter()
+
+def _qt_log_sink(message):
+    try:
+        record = message.record
+        lvl = record["level"].name
+        text = str(message).strip()
+        log_emitter.log_message.emit(text, lvl)
+    except Exception:
+        pass
 
 def setup_logger(log_dir: str = "logs"):
     log_path = Path(log_dir)
@@ -25,9 +41,13 @@ def setup_logger(log_dir: str = "logs"):
             enqueue=True,
             encoding="utf-8"
         )
+        logger.add(
+            _qt_log_sink,
+            format="{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {name}:{line} - {message}",
+            level="DEBUG"
+        )
         return logger
     except Exception:
-        # Fallback to standard library logging
         std_logger = logging.getLogger("TrafficVisionAI")
         std_logger.setLevel(logging.DEBUG)
         
@@ -47,3 +67,4 @@ def setup_logger(log_dir: str = "logs"):
         return std_logger
 
 app_logger = setup_logger()
+

@@ -24,7 +24,10 @@ from src.ui.views.analytics_view import AnalyticsView
 from src.ui.views.inspector_view import InspectorView
 from src.ui.views.models_view import ModelsView
 from src.ui.views.settings_view import SettingsView
+from src.ui.views.tracker_benchmark_view import TrackerBenchmarkView
+from src.ui.views.tracker_docs_view import TrackerDocsView
 from src.ui.dialogs.export_dialog import ExportDialog
+from src.core.ground_truth_manager import GroundTruthManager
 
 from src.utils.logger import app_logger
 
@@ -106,6 +109,7 @@ class MainWindow(QMainWindow):
         self.roi_engine = ROIEngine()
         self.counting_engine = CountingEngine()
         self.analytics_engine = AnalyticsEngine()
+        self.ground_truth_manager = GroundTruthManager(self.classes_manager.classes)
 
         # UI Setup
         self._setup_menu_bar()
@@ -134,6 +138,8 @@ class MainWindow(QMainWindow):
             ("home", "🏠 Home Dashboard"),
             ("image", "🖼 Image Analysis"),
             ("video", "🎥 Video Analysis"),
+            ("benchmark", "🏁 Tracker Benchmark"),
+            ("tracker_docs", "📚 Tracker Docs"),
             ("camera", "📹 Live Camera Stream"),
             ("analytics", "📊 Traffic Analytics"),
             ("inspector", "🔍 Detection Inspector"),
@@ -150,6 +156,11 @@ class MainWindow(QMainWindow):
 
         sb_layout.addStretch()
 
+        btn_console = QPushButton("🖥 Live Console Mode")
+        btn_console.setStyleSheet("background-color: #1E293B; color: #38BDF8; font-weight: bold; border: 1px solid #334155; padding: 10px; border-radius: 6px; margin-bottom: 6px;")
+        btn_console.clicked.connect(self._open_console_dialog)
+        sb_layout.addWidget(btn_console)
+
         btn_export_all = QPushButton("💾 Export Results...")
         btn_export_all.setStyleSheet("background-color: #0066FF; color: white; font-weight: bold; padding: 10px; border-radius: 6px;")
         btn_export_all.clicked.connect(self._open_export_dialog)
@@ -157,12 +168,15 @@ class MainWindow(QMainWindow):
 
         main_layout.addWidget(sidebar)
 
+
         # Stacked Views Container
         self.stacked_widget = QStackedWidget()
         self.views = {
             "home": HomeView(self.model_manager),
             "image": ImageView(self.inference_engine, self.classes_manager, self.roi_engine),
             "video": VideoView(self.inference_engine, self.tracker_engine, self.roi_engine, self.counting_engine, self.analytics_engine, self.classes_manager),
+            "benchmark": TrackerBenchmarkView(self.ground_truth_manager, self.inference_engine, self.counting_engine, self.classes_manager),
+            "tracker_docs": TrackerDocsView(),
             "camera": CameraView(self.inference_engine, self.tracker_engine, self.roi_engine, self.counting_engine, self.analytics_engine, self.classes_manager),
             "analytics": AnalyticsView(self.analytics_engine),
             "inspector": InspectorView(self.analytics_engine, self.classes_manager),
@@ -229,12 +243,30 @@ class MainWindow(QMainWindow):
             idx = list(self.views.keys()).index(key)
             self.stacked_widget.setCurrentIndex(idx)
             
-            if key == "analytics":
+            if key == "benchmark":
+                # Automatically sync current video and counting lines from video view
+                if "video" in self.views:
+                    v_view = self.views["video"]
+                    vid_path = getattr(v_view, "current_video_path", None)
+                    if vid_path:
+                        self.views["benchmark"].set_video_path(vid_path)
+                    if hasattr(v_view, "counting_engine") and v_view.counting_engine.lines:
+                        self.ground_truth_manager.sync_with_counting_lines(v_view.counting_engine.lines)
+                        self.views["benchmark"].counting_engine = v_view.counting_engine
+            elif key == "analytics":
                 self.views["analytics"].refresh_analytics()
             elif key == "inspector":
                 self.views["inspector"].filter_detections()
 
+    def _open_console_dialog(self):
+        from src.ui.dialogs.console_log_dialog import ConsoleLogDialog
+        dlg = ConsoleLogDialog.get_instance(self)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
     def _on_active_model_changed(self, model_id: str):
+
         meta = self.model_manager.get_model_info(model_id)
         if meta and meta.get("downloaded"):
             self.inference_engine.initialize_model(meta)

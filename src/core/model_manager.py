@@ -26,13 +26,20 @@ class ModelManager:
         self.active_model_id: Optional[str] = None
         self.refresh_model_registry()
 
-    def refresh_model_registry(self) -> List[Dict[str, Any]]:
+    def refresh_model_registry(self, force_online: bool = False) -> List[Dict[str, Any]]:
         """
         Queries HF API / tree or falls back to standard repository specs
         to list all detected models.
+        Uses local catalog instantly by default to avoid blocking application startup.
         """
-        app_logger.info("Scanning HF model repository iisc-aim/UVH-26...")
-        repo_tree = self._fetch_hf_repo_tree()
+        if self.models and not force_online:
+            return list(self.models.values())
+
+        repo_tree = []
+        if force_online:
+            app_logger.info("Scanning HF model repository iisc-aim/UVH-26 online...")
+            repo_tree = self._fetch_hf_repo_tree()
+
         
         # Base known catalog with detailed metadata
         catalog = {
@@ -159,11 +166,12 @@ class ModelManager:
         url = f"https://huggingface.co/api/models/{self.REPO_ID}/tree/main?recursive=true"
         req = urllib.request.Request(url, headers={'User-Agent': 'TrafficVisionAI/1.0'})
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
                 return json.loads(resp.read().decode('utf-8'))
         except Exception as e:
             app_logger.warning(f"Could not reach HF API for dynamic tree scan ({e}). Using catalog.")
             return []
+
 
     def get_model_info(self, model_id: str) -> Optional[Dict[str, Any]]:
         return self.models.get(model_id)

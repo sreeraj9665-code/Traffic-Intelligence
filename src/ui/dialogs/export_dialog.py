@@ -57,10 +57,15 @@ class ExportDialog(QDialog):
         self.chk_pdf = QCheckBox("Professional Publication PDF Report (*.pdf)")
         self.chk_pdf.setChecked(True)
 
+        self.chk_rbml = QCheckBox("Generate RBML Specific Reports (*_RBML_report.pdf, *_RBML_summary.csv, etc.)")
+        self.chk_rbml.setChecked(True)
+        self.chk_rbml.setStyleSheet("color: #38BDF8; font-weight: bold;")
+
         g_layout.addWidget(self.chk_csv)
         g_layout.addWidget(self.chk_excel)
         g_layout.addWidget(self.chk_json)
         g_layout.addWidget(self.chk_pdf)
+        g_layout.addWidget(self.chk_rbml)
         layout.addWidget(group)
 
         btn_box = QHBoxLayout()
@@ -97,5 +102,14 @@ class ExportDialog(QDialog):
                 self.summary_metrics, f"{export_dir}/{base}_report.pdf"
             )
 
+        if self.chk_rbml.isChecked():
+            ReportGenerator.generate_rbml_pdf_report(
+                self.project_name, "Traffic Stream", self.model_name,
+                self.summary_metrics, f"{export_dir}/{base}_RBML_report.pdf"
+            )
+            ExportManager.export_rbml_csv(self.summary_metrics, f"{export_dir}/{base}_RBML_summary.csv")
+            ExportManager.export_rbml_json(self.summary_metrics, f"{export_dir}/{base}_RBML_data.json")
+
         QMessageBox.information(self, "Export Complete", f"Successfully exported selected analysis files to {export_dir}")
+
         self.accept()

@@ -91,6 +91,12 @@ class VideoView(QWidget):
         ctrl_box.addWidget(self.btn_cancel)
         left_layout.addLayout(ctrl_box)
 
+        # Multi-Tracker Benchmark Shortcut Button
+        self.btn_benchmark = QPushButton("🏁 Benchmark Multi-Trackers...")
+        self.btn_benchmark.setStyleSheet("background-color: #6366F1; color: white; font-weight: bold; padding: 6px;")
+        self.btn_benchmark.clicked.connect(self._open_benchmark_flow)
+        left_layout.addWidget(self.btn_benchmark)
+
         # Counting Line Tools
         group_line = QGroupBox("Counting Line Tools")
         line_layout = QVBoxLayout(group_line)
@@ -263,6 +269,15 @@ class VideoView(QWidget):
         if self.worker:
             self.worker.cancel()
             self.worker = None
+
+    def _open_benchmark_flow(self):
+        w = self.window()
+        if hasattr(w, "switch_view"):
+            w.switch_view("benchmark")
+        else:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(self, "Tracker Benchmark", "Switch to the 'Tracker Benchmark' view in the left sidebar to run multi-tracker evaluation.")
+
 
     def _on_timeline_play_toggled(self, playing: bool):
         if playing and not self.worker:

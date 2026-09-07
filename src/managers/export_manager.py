@@ -104,10 +104,28 @@ class ExportManager:
                     df_raw = pd.DataFrame(detections_log)
                     df_raw.to_excel(writer, sheet_name="Detection Log", index=False)
 
-
+                # Sheet 7: RBML Specific Summary (Car, Bus, 2W, 3W, LCV, Truck, Others; excludes bicycle)
+                from src.core.accuracy_engine import AccuracyEngine
+                rbml_cats = AccuracyEngine.RBML_CLASSES
+                rbml_rows = []
+                for cat in rbml_cats:
+                    l_cnt = sum(v for k, v in line_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat)
+                    f_cnt = sum(v for k, v in fwd_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat)
+                    r_cnt = sum(v for k, v in rev_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat)
+                    u_cnt = sum(v for k, v in unique_classes.items() if AccuracyEngine.map_to_rbml_category(k) == cat)
+                    rbml_rows.append({
+                        "RBML Category": cat,
+                        "Line Crossings (Combined)": l_cnt,
+                        "Forward Direction": f_cnt,
+                        "Reverse Direction": r_cnt,
+                        "Unique Vehicles Tracked": u_cnt
+                    })
+                df_rbml = pd.DataFrame(rbml_rows)
+                df_rbml.to_excel(writer, sheet_name="RBML Specific Summary", index=False)
 
             app_logger.info(f"Exported Excel report to {output_path}")
             return True
+
         except Exception as e:
             app_logger.warning(f"Excel export via openpyxl failed ({e}). Generating CSV summary fallback.")
             # Fallback to CSV format report
@@ -129,3 +147,70 @@ class ExportManager:
         except Exception as e:
             app_logger.error(f"Failed to export JSON: {e}")
             return False
+
+    @staticmethod
+    def export_rbml_json(summary_metrics: Dict[str, Any], output_path: str) -> bool:
+        """
+        Exports an RBML specific summary JSON file.
+        """
+        try:
+            from src.core.accuracy_engine import AccuracyEngine
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            line_class_counts = summary_metrics.get("line_class_counts", {})
+            fwd_class_counts = summary_metrics.get("forward_class_counts", {})
+            rev_class_counts = summary_metrics.get("reverse_class_counts", {})
+
+            rbml_summary = {
+                "profile_name": "RBML Specific Report",
+                "rules": "Car=(Hatchback/Sedan/SUV/Van/MUV), Bus=(Bus/Mini-bus/tempo-traveller), Excluded=bicycle, Retained=2W/3W/LCV/Truck/Others",
+                "categories": AccuracyEngine.RBML_CLASSES,
+                "combined_crossings": {
+                    cat: sum(v for k, v in line_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat)
+                    for cat in AccuracyEngine.RBML_CLASSES
+                },
+                "forward_crossings": {
+                    cat: sum(v for k, v in fwd_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat)
+                    for cat in AccuracyEngine.RBML_CLASSES
+                },
+                "reverse_crossings": {
+                    cat: sum(v for k, v in rev_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat)
+                    for cat in AccuracyEngine.RBML_CLASSES
+                }
+            }
+            with open(output_path, "w", encoding="utf-8") as f:
+                json.dump({"rbml_summary": rbml_summary, "metrics": summary_metrics}, f, indent=2)
+            app_logger.info(f"Exported RBML JSON data to {output_path}")
+            return True
+        except Exception as e:
+            app_logger.error(f"Failed to export RBML JSON: {e}")
+            return False
+
+    @staticmethod
+    def export_rbml_csv(summary_metrics: Dict[str, Any], output_path: str) -> bool:
+        """
+        Exports an RBML specific summary CSV file.
+        """
+        try:
+            from src.core.accuracy_engine import AccuracyEngine
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            line_class_counts = summary_metrics.get("line_class_counts", {})
+            fwd_class_counts = summary_metrics.get("forward_class_counts", {})
+            rev_class_counts = summary_metrics.get("reverse_class_counts", {})
+
+            fieldnames = ["rbml_category", "combined_crossings", "forward_crossings", "reverse_crossings"]
+            with open(output_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                writer.writeheader()
+                for cat in AccuracyEngine.RBML_CLASSES:
+                    writer.writerow({
+                        "rbml_category": cat,
+                        "combined_crossings": sum(v for k, v in line_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat),
+                        "forward_crossings": sum(v for k, v in fwd_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat),
+                        "reverse_crossings": sum(v for k, v in rev_class_counts.items() if AccuracyEngine.map_to_rbml_category(k) == cat),
+                    })
+            app_logger.info(f"Exported RBML CSV to {output_path}")
+            return True
+        except Exception as e:
+            app_logger.error(f"Failed to export RBML CSV: {e}")
+            return False
+

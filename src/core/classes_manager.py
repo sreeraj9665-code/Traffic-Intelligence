@@ -12,8 +12,9 @@ class ClassesManager:
     DEFAULT_CLASSES = [
         "Hatchback", "Sedan", "SUV", "MUV", "Bus", "Truck",
         "Three-wheeler", "Two-wheeler", "LCV", "Mini-bus",
-        "Tempo-traveller", "Bicycle", "Van", "Others"
+        "tempo-traveller", "bicycle", "Van", "Others"
     ]
+
     
     # Pre-curated high contrast vibrant colors (RGB)
     COLOR_PALETTE = [

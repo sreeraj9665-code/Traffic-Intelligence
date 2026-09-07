@@ -16,7 +16,8 @@ class SimpleTracker:
     - Track-level majority voting for 100% class stability
     - Complete memory cleanup upon track deregistration
     """
-    def __init__(self, max_disappeared: int = 6, max_distance: float = 85.0, min_hits: int = 2):
+    def __init__(self, max_disappeared: int = 6, max_distance: float = 85.0, min_hits: int = 2,
+                 max_area: float = 250000.0, min_area: float = 0.0, enable_majority_voting: bool = True):
         self.next_object_id = 1
         self.objects: Dict[int, Tuple[float, float, float, float]] = {}  # id -> bbox
         self.disappeared: Dict[int, int] = {}  # id -> frame count
@@ -27,16 +28,38 @@ class SimpleTracker:
         self.max_disappeared = max_disappeared
         self.max_distance = max_distance
         self.min_hits = min_hits
+        self.max_area = max_area
+        self.min_area = min_area
+        self.enable_majority_voting = enable_majority_voting
+
+    def configure(self, max_disappeared: Optional[int] = None, max_distance: Optional[float] = None,
+                  min_hits: Optional[int] = None, max_area: Optional[float] = None,
+                  min_area: Optional[float] = None, enable_majority_voting: Optional[bool] = None):
+        """Dynamically reconfigures tracking and post-processing gating rules."""
+        if max_disappeared is not None:
+            self.max_disappeared = int(max_disappeared)
+        if max_distance is not None:
+            self.max_distance = float(max_distance)
+        if min_hits is not None:
+            self.min_hits = int(min_hits)
+        if max_area is not None:
+            self.max_area = float(max_area)
+        if min_area is not None:
+            self.min_area = float(min_area)
+        if enable_majority_voting is not None:
+            self.enable_majority_voting = bool(enable_majority_voting)
 
     def update(self, detections: List[Detection]) -> List[Detection]:
-        # Step 1: Filter out max bounding area (> 250,000 px²)
+        # Step 1: Filter out bounding area based on configured min and max
         valid_detections = []
         for det in detections:
             w = max(0.0, det.box[2] - det.box[0])
             h = max(0.0, det.box[3] - det.box[1])
-            if (w * h) <= 250000.0:
+            area = w * h
+            if self.min_area <= area <= self.max_area:
                 valid_detections.append(det)
         detections = valid_detections
+
 
         if not detections:
             for obj_id in list(self.disappeared.keys()):
@@ -184,8 +207,21 @@ class TrackerEngine:
         return valid_trails
 
 
+    def configure(self, max_disappeared: Optional[int] = None, max_distance: Optional[float] = None,
+                  min_hits: Optional[int] = None, max_area: Optional[float] = None,
+                  min_area: Optional[float] = None, enable_majority_voting: Optional[bool] = None):
+        self.tracker.configure(
+            max_disappeared=max_disappeared,
+            max_distance=max_distance,
+            min_hits=min_hits,
+            max_area=max_area,
+            min_area=min_area,
+            enable_majority_voting=enable_majority_voting
+        )
+
     def reset(self):
         self.tracker.reset()
+
 
 
 
