@@ -11,6 +11,13 @@ from PIL import Image
 
 from src.utils.logger import app_logger
 
+class CUDAOutOfMemoryError(Exception):
+    """
+    Raised when GPU VRAM is exceeded during model inference.
+    Provides clear context on imgsz and batch_size with remediation advice.
+    """
+    pass
+
 class Detection:
     """
     Standardized object detection structure across all model architectures.
@@ -99,51 +106,67 @@ def suppress_nested_detections(
 
                 b_i = det_i.box
                 b_j = det_j.box
-                eps = 1e-4
 
-                # Check 100% containment: is det_i 100% inside det_j?
-                is_contained = (
-                    b_i[0] >= b_j[0] - eps and
-                    b_i[1] >= b_j[1] - eps and
-                    b_i[2] <= b_j[2] + eps and
-                    b_i[3] <= b_j[3] + eps
-                )
-
-                if not is_contained:
-                    continue
-
-                # det_i is the smaller box, det_j is the larger box
-                area_i = max(1e-6, det_i.area)
+                area_i = det_i.area
                 area_j = det_j.area
 
+                # Since sorted_group is sorted ascending by area: area_i <= area_j
+                # Check 100% containment of box_i inside box_j
+                contained = (
+                    b_i[0] >= b_j[0] and
+                    b_i[1] >= b_j[1] and
+                    b_i[2] <= b_j[2] and
+                    b_i[3] <= b_j[3]
+                )
+
+                if not contained:
+                    # Also check reverse in case areas are equal but coordinates differ
+                    contained_reverse = (
+                        b_j[0] >= b_i[0] and
+                        b_j[1] >= b_i[1] and
+                        b_j[2] <= b_i[2] and
+                        b_j[3] <= b_i[3]
+                    )
+                    if contained_reverse:
+                        smaller_idx, smaller_det = idx_j, det_j
+                        larger_idx, larger_det = idx_i, det_i
+                    else:
+                        continue
+                else:
+                    smaller_idx, smaller_det = idx_i, det_i
+                    larger_idx, larger_det = idx_j, det_j
+
+                smaller_area = smaller_det.area
+                larger_area = larger_det.area
+
                 # Step 1: Area Ratio Check
-                if area_j >= (area_ratio * area_i):
-                    discarded_indices.add(idx_j)
+                if larger_area >= (area_ratio * smaller_area):
+                    discarded_indices.add(larger_idx)
                     continue
 
-                # Step 2: Dimension Ratio Check (OR condition)
-                w_i = max(1e-6, det_i.width)
-                h_i = max(1e-6, det_i.height)
-                w_j = det_j.width
-                h_j = det_j.height
+                # Step 2: Dimension Ratio Check
+                smaller_w = max(1e-6, smaller_det.width)
+                smaller_h = max(1e-6, smaller_det.height)
+                larger_w = larger_det.width
+                larger_h = larger_det.height
 
-                w_ratio = w_j / w_i
-                h_ratio = h_j / h_i
+                width_ratio = larger_w / smaller_w
+                height_ratio = larger_h / smaller_h
 
-                if w_ratio > dim_ratio or h_ratio > dim_ratio:
-                    discarded_indices.add(idx_j)
+                if width_ratio > dim_ratio or height_ratio > dim_ratio:
+                    discarded_indices.add(larger_idx)
                     continue
 
                 # Step 3: Confidence Difference Check
-                conf_diff = abs(det_i.confidence - det_j.confidence)
+                conf_diff = abs(larger_det.confidence - smaller_det.confidence)
                 if conf_diff > eff_conf_gap:
-                    if det_i.confidence < det_j.confidence:
-                        discarded_indices.add(idx_i)
-                        break  # det_i discarded, move to next i
-                    elif det_j.confidence < det_i.confidence:
-                        discarded_indices.add(idx_j)
-                        continue
-                # If confidence difference <= conf_gap: keep BOTH!
+                    if larger_det.confidence < smaller_det.confidence:
+                        discarded_indices.add(larger_idx)
+                    else:
+                        discarded_indices.add(smaller_idx)
+                else:
+                    # Within confidence gap: Keep both
+                    pass
 
     return [det for idx, det in enumerate(detections) if idx not in discarded_indices]
 
@@ -158,6 +181,9 @@ class BaseInferenceDriver:
         self.device = "cuda" if (device == "cuda" and torch.cuda.is_available()) else "cpu"
         self.conf_thresh = conf_thresh
         self.iou_thresh = iou_thresh
+        self.imgsz = 1280
+        self.batch_size = 1
+        self.rect = True
         self.min_conf_floor = 0.50
         self.max_box_area = 250000.0
         self.min_box_area = 0.0
@@ -173,6 +199,10 @@ class BaseInferenceDriver:
         raise NotImplementedError
 
     def predict(self, image: np.ndarray) -> List[Detection]:
+        results = self.predict_batch([image])
+        return results[0] if results else []
+
+    def predict_batch(self, images: List[np.ndarray]) -> List[List[Detection]]:
         raise NotImplementedError
 
     def suppress_nested_detections(self, detections: List[Detection], area_ratio: Optional[float] = None, dim_ratio: Optional[float] = None, conf_gap: Optional[float] = None) -> List[Detection]:
@@ -181,9 +211,11 @@ class BaseInferenceDriver:
         cg = self.nested_box_confidence_gap if conf_gap is None else conf_gap
         return suppress_nested_detections(detections, area_ratio=ar, dim_ratio=dr, conf_gap=cg)
 
+
 class YOLOv11Driver(BaseInferenceDriver):
     """
     Inference driver for YOLOv11 checkpoints using Ultralytics engine.
+    Supports native rectangular inference (rect=True) and batched inputs.
     """
     def __init__(self, model_path: str, config_path: str, device: str = "cuda", conf_thresh: float = 0.25, iou_thresh: float = 0.45, class_names: List[str] = None):
         super().__init__(model_path, config_path, device, conf_thresh, iou_thresh, class_names)
@@ -201,24 +233,35 @@ class YOLOv11Driver(BaseInferenceDriver):
             self.is_loaded = False
             return False
 
-    def predict(self, image: np.ndarray) -> List[Detection]:
-        if not self.is_loaded or self.yolo_model is None:
-            return []
+    def predict_batch(self, images: List[np.ndarray]) -> List[List[Detection]]:
+        if not self.is_loaded or self.yolo_model is None or not images:
+            return [[] for _ in images]
 
         try:
-            results = self.yolo_model(image, device=self.device, conf=self.conf_thresh, iou=self.iou_thresh, verbose=False)
-            detections = []
-            if results and len(results) > 0:
-                boxes_obj = results[0].boxes
+            results = self.yolo_model(
+                images,
+                device=self.device,
+                conf=self.conf_thresh,
+                iou=self.iou_thresh,
+                imgsz=self.imgsz,
+                rect=self.rect,
+                verbose=False
+            )
+            batch_detections = []
+            model_names = getattr(self.yolo_model, "names", {})
+
+            for idx, res in enumerate(results):
+                detections = []
+                image = images[idx]
+                img_h, img_w = image.shape[:2]
+                frame_area = float(img_h * img_w) if (img_h > 0 and img_w > 0) else 1.0
+
+                boxes_obj = res.boxes
                 if boxes_obj is not None and len(boxes_obj) > 0:
                     xyxy = boxes_obj.xyxy.cpu().numpy()
                     confs = boxes_obj.conf.cpu().numpy()
                     clss = boxes_obj.cls.cpu().numpy()
-                    
-                    img_h, img_w = image.shape[:2]
-                    frame_area = float(img_h * img_w) if (img_h > 0 and img_w > 0) else 1.0
 
-                    model_names = getattr(self.yolo_model, "names", {})
                     for i in range(len(boxes_obj)):
                         conf_val = float(confs[i])
                         if conf_val < self.min_conf_floor:
@@ -241,8 +284,6 @@ class YOLOv11Driver(BaseInferenceDriver):
                         if self.min_box_area is not None and area < self.min_box_area:
                             continue
 
-
-
                         c_id = int(clss[i])
                         if isinstance(model_names, dict) and c_id in model_names:
                             c_name = model_names[c_id]
@@ -258,10 +299,38 @@ class YOLOv11Driver(BaseInferenceDriver):
                             confidence=conf_val
                         ))
 
-            return self.suppress_nested_detections(detections)
+                # Apply nested box suppression per frame independently
+                batch_detections.append(self.suppress_nested_detections(detections))
+
+            return batch_detections
+
+        except (torch.cuda.OutOfMemoryError if hasattr(torch.cuda, "OutOfMemoryError") else Exception) as oom_ex:
+            err_str = str(oom_ex).lower()
+            if "out of memory" in err_str or "cuda" in err_str and "memory" in err_str or isinstance(oom_ex, getattr(torch.cuda, "OutOfMemoryError", ())):
+                torch.cuda.empty_cache()
+                raise CUDAOutOfMemoryError(
+                    f"CUDA Out of Memory: The selected YOLO configuration could not fit in available GPU memory.\n\n"
+                    f"Current settings:\n"
+                    f"• Input Size (imgsz): {self.imgsz}\n"
+                    f"• Batch Size: {len(images)}\n\n"
+                    f"Try reducing Batch Size or Input Image Size."
+                ) from oom_ex
+            app_logger.error(f"Error during YOLOv11 batch inference: {oom_ex}")
+            return [[] for _ in images]
         except Exception as e:
-            app_logger.error(f"Error during YOLOv11 inference: {e}")
-            return []
+            err_str = str(e).lower()
+            if "out of memory" in err_str:
+                torch.cuda.empty_cache()
+                raise CUDAOutOfMemoryError(
+                    f"CUDA Out of Memory: The selected YOLO configuration could not fit in available GPU memory.\n\n"
+                    f"Current settings:\n"
+                    f"• Input Size (imgsz): {self.imgsz}\n"
+                    f"• Batch Size: {len(images)}\n\n"
+                    f"Try reducing Batch Size or Input Image Size."
+                ) from e
+            app_logger.error(f"Error during YOLOv11 batch inference: {e}")
+            return [[] for _ in images]
+
 
 class RTDETRDriver(BaseInferenceDriver):
     """
@@ -285,24 +354,34 @@ class RTDETRDriver(BaseInferenceDriver):
             self.is_loaded = False
             return False
 
-    def predict(self, image: np.ndarray) -> List[Detection]:
-        if not self.is_loaded or self.rtdetr_model is None:
-            return []
+    def predict_batch(self, images: List[np.ndarray]) -> List[List[Detection]]:
+        if not self.is_loaded or self.rtdetr_model is None or not images:
+            return [[] for _ in images]
 
         try:
-            results = self.rtdetr_model(image, device=self.device, conf=self.conf_thresh, iou=self.iou_thresh, verbose=False)
-            detections = []
-            if results and len(results) > 0:
-                boxes_obj = results[0].boxes
+            results = self.rtdetr_model(
+                images,
+                device=self.device,
+                conf=self.conf_thresh,
+                iou=self.iou_thresh,
+                imgsz=self.imgsz,
+                verbose=False
+            )
+            batch_detections = []
+            model_names = getattr(self.rtdetr_model, "names", {})
+
+            for idx, res in enumerate(results):
+                detections = []
+                image = images[idx]
+                img_h, img_w = image.shape[:2]
+                frame_area = float(img_h * img_w) if (img_h > 0 and img_w > 0) else 1.0
+
+                boxes_obj = res.boxes
                 if boxes_obj is not None and len(boxes_obj) > 0:
                     xyxy = boxes_obj.xyxy.cpu().numpy()
                     confs = boxes_obj.conf.cpu().numpy()
                     clss = boxes_obj.cls.cpu().numpy()
-                    
-                    img_h, img_w = image.shape[:2]
-                    frame_area = float(img_h * img_w) if (img_h > 0 and img_w > 0) else 1.0
 
-                    model_names = getattr(self.rtdetr_model, "names", {})
                     for i in range(len(boxes_obj)):
                         conf_val = float(confs[i])
                         if conf_val < self.min_conf_floor:
@@ -314,17 +393,14 @@ class RTDETRDriver(BaseInferenceDriver):
                         area = bw * bh
                         area_pct = (area / frame_area) * 100.0
 
-                        # Percentage-based area gating
                         if self.max_box_area_pct is not None and area_pct > self.max_box_area_pct:
                             continue
                         if self.min_box_area_pct is not None and area_pct < self.min_box_area_pct:
                             continue
-                        # Pixel-based fallback area gating
                         if self.max_box_area is not None and area > self.max_box_area:
                             continue
                         if self.min_box_area is not None and area < self.min_box_area:
                             continue
-
 
                         c_id = int(clss[i])
                         if isinstance(model_names, dict) and c_id in model_names:
@@ -341,11 +417,37 @@ class RTDETRDriver(BaseInferenceDriver):
                             confidence=conf_val
                         ))
 
-            return self.suppress_nested_detections(detections)
+                batch_detections.append(self.suppress_nested_detections(detections))
 
+            return batch_detections
+
+        except (torch.cuda.OutOfMemoryError if hasattr(torch.cuda, "OutOfMemoryError") else Exception) as oom_ex:
+            err_str = str(oom_ex).lower()
+            if "out of memory" in err_str or "cuda" in err_str and "memory" in err_str or isinstance(oom_ex, getattr(torch.cuda, "OutOfMemoryError", ())):
+                torch.cuda.empty_cache()
+                raise CUDAOutOfMemoryError(
+                    f"CUDA Out of Memory: The selected RT-DETR configuration could not fit in available GPU memory.\n\n"
+                    f"Current settings:\n"
+                    f"• Input Size (imgsz): {self.imgsz}\n"
+                    f"• Batch Size: {len(images)}\n\n"
+                    f"Try reducing Batch Size or Input Image Size."
+                ) from oom_ex
+            app_logger.error(f"Error during RT-DETR batch inference: {oom_ex}")
+            return [[] for _ in images]
         except Exception as e:
-            app_logger.error(f"Error during RT-DETR inference: {e}")
-            return []
+            err_str = str(e).lower()
+            if "out of memory" in err_str:
+                torch.cuda.empty_cache()
+                raise CUDAOutOfMemoryError(
+                    f"CUDA Out of Memory: The selected RT-DETR configuration could not fit in available GPU memory.\n\n"
+                    f"Current settings:\n"
+                    f"• Input Size (imgsz): {self.imgsz}\n"
+                    f"• Batch Size: {len(images)}\n\n"
+                    f"Try reducing Batch Size or Input Image Size."
+                ) from e
+            app_logger.error(f"Error during RT-DETR batch inference: {e}")
+            return [[] for _ in images]
+
 
 class GenericFallbackDriver(BaseInferenceDriver):
     """
@@ -378,13 +480,21 @@ class GenericFallbackDriver(BaseInferenceDriver):
             self.is_loaded = False
             return False
 
-    def predict(self, image: np.ndarray) -> List[Detection]:
-        if self.driver:
+    def predict_batch(self, images: List[np.ndarray]) -> List[List[Detection]]:
+        if self.driver and images:
             try:
-                results = self.driver(image, device=self.device, conf=self.conf_thresh, verbose=False)
-                detections = []
-                if results and len(results) > 0:
-                    boxes_obj = results[0].boxes
+                results = self.driver(
+                    images,
+                    device=self.device,
+                    conf=self.conf_thresh,
+                    imgsz=self.imgsz,
+                    rect=self.rect,
+                    verbose=False
+                )
+                batch_detections = []
+                for idx, res in enumerate(results):
+                    detections = []
+                    boxes_obj = res.boxes
                     if boxes_obj is not None:
                         xyxy = boxes_obj.xyxy.cpu().numpy()
                         confs = boxes_obj.conf.cpu().numpy()
@@ -398,11 +508,13 @@ class GenericFallbackDriver(BaseInferenceDriver):
                                 class_name=c_name,
                                 confidence=float(confs[i])
                             ))
-                return self.suppress_nested_detections(detections)
+                    batch_detections.append(self.suppress_nested_detections(detections))
+                return batch_detections
             except Exception as e:
                 app_logger.error(f"Fallback driver inference error: {e}")
-                return []
-        return []
+                return [[] for _ in images]
+        return [[] for _ in images]
+
 
 class UnifiedInferenceEngine:
     """
@@ -414,6 +526,9 @@ class UnifiedInferenceEngine:
         self.device = device
         self.conf_thresh = conf_thresh
         self.iou_thresh = iou_thresh
+        self.imgsz = 1280
+        self.batch_size = 1
+        self.rect = True
         self.min_conf_floor = 0.50
         self.max_box_area = 250000.0
         self.min_box_area = 0.0
@@ -448,6 +563,9 @@ class UnifiedInferenceEngine:
         else:
             driver = GenericFallbackDriver(weight_path, config_path, self.device, self.conf_thresh, self.iou_thresh, self.class_names)
 
+        driver.imgsz = self.imgsz
+        driver.batch_size = self.batch_size
+        driver.rect = self.rect
         driver.min_conf_floor = self.min_conf_floor
         driver.max_box_area = self.max_box_area
         driver.min_box_area = self.min_box_area
@@ -474,9 +592,12 @@ class UnifiedInferenceEngine:
                                       min_box_area_pct: Optional[float] = None,
                                       nested_box_area_ratio: Optional[float] = None,
                                       nested_box_dimension_ratio: Optional[float] = None,
-                                      nested_box_confidence_gap: Optional[float] = None):
+                                      nested_box_confidence_gap: Optional[float] = None,
+                                      imgsz: Optional[int] = None,
+                                      batch_size: Optional[int] = None,
+                                      rect: Optional[bool] = None):
         """
-        Dynamically updates model classification & box filtering post-processing parameters
+        Dynamically updates model classification, resolution, batch size, and box filtering parameters
         without needing to reload the model weights.
         """
         if conf_thresh is not None:
@@ -499,10 +620,19 @@ class UnifiedInferenceEngine:
             self.nested_box_dimension_ratio = float(nested_box_dimension_ratio)
         if nested_box_confidence_gap is not None:
             self.nested_box_confidence_gap = float(nested_box_confidence_gap)
+        if imgsz is not None:
+            self.imgsz = int(imgsz)
+        if batch_size is not None:
+            self.batch_size = max(1, int(batch_size))
+        if rect is not None:
+            self.rect = bool(rect)
 
         if self.active_driver:
             self.active_driver.conf_thresh = self.conf_thresh
             self.active_driver.iou_thresh = self.iou_thresh
+            self.active_driver.imgsz = self.imgsz
+            self.active_driver.batch_size = self.batch_size
+            self.active_driver.rect = self.rect
             self.active_driver.min_conf_floor = self.min_conf_floor
             self.active_driver.max_box_area = self.max_box_area
             self.active_driver.min_box_area = self.min_box_area
@@ -532,3 +662,8 @@ class UnifiedInferenceEngine:
         if not self.active_driver:
             return []
         return self.active_driver.predict(image)
+
+    def process_batch(self, images: List[np.ndarray]) -> List[List[Detection]]:
+        if not self.active_driver or not images:
+            return [[] for _ in images]
+        return self.active_driver.predict_batch(images)

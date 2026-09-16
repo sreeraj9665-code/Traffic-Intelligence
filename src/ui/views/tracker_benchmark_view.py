@@ -732,6 +732,40 @@ class TrackerBenchmarkView(QWidget):
         h_iou.addWidget(self.spin_iou_thresh)
         c1_layout.addLayout(h_iou)
 
+        # imgsz (YOLO Input Image Size)
+        h_imgsz = QHBoxLayout()
+        lbl_imgsz = QLabel("YOLO Input Size (`imgsz`):")
+        lbl_imgsz.setStyleSheet("color: #E2E8F0; font-size: 12px;")
+        self.combo_imgsz = QComboBox()
+        self.combo_imgsz.setStyleSheet(spin_style)
+        self.combo_imgsz.setEditable(True)
+        self.combo_imgsz.addItems(["640", "768", "960", "1280", "1536", "1920"])
+        self.combo_imgsz.setCurrentText(str(getattr(self.inference_engine, "imgsz", 1280)))
+        self.combo_imgsz.setToolTip("YOLO inference dimension. With rectangular inference enabled, 16:9 native aspect ratio is preserved.")
+        h_imgsz.addWidget(lbl_imgsz)
+        h_imgsz.addWidget(self.combo_imgsz)
+        c1_layout.addLayout(h_imgsz)
+
+        # batch_size
+        h_batch = QHBoxLayout()
+        lbl_batch = QLabel("Batch Size:")
+        lbl_batch.setStyleSheet("color: #E2E8F0; font-size: 12px;")
+        self.combo_batch_size = QComboBox()
+        self.combo_batch_size.setStyleSheet(spin_style)
+        self.combo_batch_size.setEditable(True)
+        self.combo_batch_size.addItems(["1", "2", "4", "8", "16"])
+        self.combo_batch_size.setCurrentText(str(getattr(self.inference_engine, "batch_size", 1)))
+        self.combo_batch_size.setToolTip("Number of video frames batched together for GPU inference. Detections remain strictly per-frame.")
+        h_batch.addWidget(lbl_batch)
+        h_batch.addWidget(self.combo_batch_size)
+        c1_layout.addLayout(h_batch)
+
+        # rect badge / status
+        lbl_rect = QLabel("📐 Rectangular Inference: Enabled (rect=True)")
+        lbl_rect.setStyleSheet("color: #38BDF8; font-size: 11px; font-weight: 600; padding: 2px 0;")
+        lbl_rect.setToolTip("Eliminates ~44% wasted letterbox gray padding on 16:9 widescreen video while preserving true vehicle dimensions.")
+        c1_layout.addWidget(lbl_rect)
+
         c1_layout.addStretch()
         cards_layout.addWidget(card1, stretch=1)
 
@@ -983,6 +1017,16 @@ class TrackerBenchmarkView(QWidget):
         nested_dim_ratio = self.spin_nested_dim_ratio.value() if hasattr(self, "spin_nested_dim_ratio") else 3.0
         nested_conf_gap = self.spin_nested_conf_gap.value() if hasattr(self, "spin_nested_conf_gap") else 5.0
 
+        try:
+            imgsz_val = int(self.combo_imgsz.currentText().strip())
+        except Exception:
+            imgsz_val = 1280
+
+        try:
+            batch_val = max(1, int(self.combo_batch_size.currentText().strip()))
+        except Exception:
+            batch_val = 1
+
         w = getattr(self, "video_width", 1920)
         h = getattr(self, "video_height", 1080)
         total_frame_area = float(w * h)
@@ -999,12 +1043,16 @@ class TrackerBenchmarkView(QWidget):
             min_box_area_pct=min_pct,
             nested_box_area_ratio=nested_area_ratio,
             nested_box_dimension_ratio=nested_dim_ratio,
-            nested_box_confidence_gap=nested_conf_gap
+            nested_box_confidence_gap=nested_conf_gap,
+            imgsz=imgsz_val,
+            batch_size=batch_val,
+            rect=True
         )
 
         app_logger.info(
             f"Applied Model Classification Parameters: Conf={conf_val:.2f}, Floor={floor_val:.2f}, "
-            f"IoU={iou_val:.2f}, MaxArea={max_pct:.2f}% ({int(max_px):,} px²), MinArea={min_pct:.2f}% ({int(min_px):,} px²), "
+            f"IoU={iou_val:.2f}, imgsz={imgsz_val}, batch={batch_val}, rect=True, "
+            f"MaxArea={max_pct:.2f}% ({int(max_px):,} px²), MinArea={min_pct:.2f}% ({int(min_px):,} px²), "
             f"NestedAreaRatio={nested_area_ratio:.1f}×, NestedDimRatio={nested_dim_ratio:.1f}×, NestedConfGap={nested_conf_gap:.1f}%"
         )
         if show_dialog:
@@ -1013,6 +1061,8 @@ class TrackerBenchmarkView(QWidget):
                 f"Model Classification & Post-Processing parameters successfully applied!\n\n"
                 f"• Confidence Threshold: {conf_val:.2f} (Prune Floor: {floor_val:.2f})\n"
                 f"• NMS IoU: {iou_val:.2f}\n"
+                f"• Input Size (`imgsz`): {imgsz_val} px (Rectangular Inference: rect=True)\n"
+                f"• Batch Size: {batch_val} frame(s)\n"
                 f"• Max Bounding Area: {max_pct:.2f}% of frame (≈ {int(max_px):,} px²)\n"
                 f"• Min Bounding Area: {min_pct:.2f}% of frame (≈ {int(min_px):,} px²)\n"
                 f"• Nested Box Area Ratio: {nested_area_ratio:.1f}× (Larger Box Discard Threshold)\n"
@@ -1027,6 +1077,10 @@ class TrackerBenchmarkView(QWidget):
         self.spin_iou_thresh.setValue(0.45)
         self.spin_max_area_pct.setValue(12.0)
         self.spin_min_area_pct.setValue(0.0)
+        if hasattr(self, "combo_imgsz"):
+            self.combo_imgsz.setCurrentText("1280")
+        if hasattr(self, "combo_batch_size"):
+            self.combo_batch_size.setCurrentText("1")
         if hasattr(self, "spin_nested_area_ratio"):
             self.spin_nested_area_ratio.setValue(4.0)
         if hasattr(self, "spin_nested_dim_ratio"):

@@ -10,7 +10,7 @@ from typing import Dict, Any, List, Optional
 from PySide6.QtCore import QThread, Signal
 
 
-from src.core.inference_engine import UnifiedInferenceEngine, Detection
+from src.core.inference_engine import UnifiedInferenceEngine, Detection, CUDAOutOfMemoryError
 from src.core.counting_engine import CountingEngine, CountingLine
 from src.core.ground_truth_manager import GroundTruthManager
 from src.core.accuracy_engine import AccuracyEngine
@@ -145,12 +145,18 @@ class BenchmarkWorker(QThread):
         self.phase_changed.emit("DETECTION", "YOLOv11 Detector (Frozen Baseline)")
         app_logger.info(f"Starting Common YOLO detection pass on {p_vid.name}")
 
+        batch_size_val = int(getattr(self.inference_engine, "batch_size", 1))
+        imgsz_val = int(getattr(self.inference_engine, "imgsz", 1280))
+        rect_val = bool(getattr(self.inference_engine, "rect", True))
+
         detector_config = {
             "model": getattr(self.inference_engine, "active_model_id", "YOLOv11-S"),
             "conf_thresh": getattr(self.inference_engine, "conf_thresh", 0.50),
             "iou_thresh": getattr(self.inference_engine, "iou_thresh", 0.45),
             "device": getattr(self.inference_engine, "device", "cuda"),
-            "imgsz": 1280,
+            "imgsz": imgsz_val,
+            "batch_size": batch_size_val,
+            "rect": rect_val,
             "nested_box_area_ratio": getattr(self.inference_engine, "nested_box_area_ratio", 4.0),
             "nested_box_dimension_ratio": getattr(self.inference_engine, "nested_box_dimension_ratio", 3.0),
             "nested_box_confidence_gap": getattr(self.inference_engine, "nested_box_confidence_gap", 0.05),
@@ -162,6 +168,56 @@ class BenchmarkWorker(QThread):
 
         f_idx = 0
         t_det_start = time.time()
+        buffer_frames: List[np.ndarray] = []
+
+        def _flush_batch_frames(frames_to_process: List[np.ndarray]) -> bool:
+            nonlocal common_detections_by_frame, raw_frames_cache, f_idx
+            if not frames_to_process:
+                return True
+            t0 = time.time()
+            try:
+                batch_dets = self.inference_engine.process_batch(frames_to_process)
+            except CUDAOutOfMemoryError as oom:
+                cap.release()
+                app_logger.error(f"CUDA Out of Memory in YOLO detection: {oom}")
+                self.error_occurred.emit(
+                    "CUDA Out of Memory",
+                    f"The selected YOLO configuration could not fit in available GPU memory.\n\n"
+                    f"Current settings:\nInput Size: {imgsz_val}\nBatch Size: {batch_size_val}\n\n"
+                    f"Try reducing Batch Size or Input Image Size.",
+                    "Reduce Batch Size to 1 or 2, or lower Input Size (imgsz)."
+                )
+                return False
+            except Exception as ex:
+                cap.release()
+                err_str = str(ex)
+                app_logger.error(f"Detection error in YOLO pass: {err_str}")
+                if "out of memory" in err_str.lower():
+                    self.error_occurred.emit(
+                        "CUDA Out of Memory",
+                        f"The selected YOLO configuration could not fit in available GPU memory.\n\n"
+                        f"Current settings:\nInput Size: {imgsz_val}\nBatch Size: {batch_size_val}\n\n"
+                        f"Try reducing Batch Size or Input Image Size.",
+                        "Reduce Batch Size to 1 or 2, or lower Input Size (imgsz)."
+                    )
+                else:
+                    self.error_occurred.emit("Detection Error", f"YOLO detection failed: {ex}", "Check model configuration.")
+                return False
+
+            elapsed_b = time.time() - t0
+            b_fps = len(frames_to_process) / max(1e-4, elapsed_b)
+
+            for frame_dets in batch_dets:
+                serialized = [d.to_dict() for d in frame_dets]
+                common_detections_by_frame.append(serialized)
+
+            if use_memory_cache:
+                for fr in frames_to_process:
+                    raw_frames_cache.append(fr.copy())
+
+            pct = (f_idx / frame_count * 100.0) if frame_count > 0 else 0.0
+            self.progress_updated.emit("YOLO Detection", pct, b_fps, f_idx)
+            return True
 
         while cap.isOpened() and not self._is_cancelled:
             while self._is_paused and not self._is_cancelled:
@@ -174,20 +230,20 @@ class BenchmarkWorker(QThread):
                 break
 
             f_idx += 1
-            t0 = time.time()
-            
-            # Common YOLO inference
-            dets = self.inference_engine.process_image(frame)
-            serialized_dets = [d.to_dict() for d in dets]
-            common_detections_by_frame.append(serialized_dets)
+            buffer_frames.append(frame)
 
-            if use_memory_cache:
-                raw_frames_cache.append(frame.copy())
+            if len(buffer_frames) >= batch_size_val:
+                success = _flush_batch_frames(buffer_frames)
+                buffer_frames = []
+                if not success:
+                    return
 
-            elapsed_f = time.time() - t0
-            det_fps = 1.0 / max(1e-4, elapsed_f)
-            pct = (f_idx / frame_count * 100.0) if frame_count > 0 else 0.0
-            self.progress_updated.emit("YOLO Detection", pct, det_fps, f_idx)
+        # Flush any remaining frames at end of stream
+        if buffer_frames and not self._is_cancelled:
+            success = _flush_batch_frames(buffer_frames)
+            buffer_frames = []
+            if not success:
+                return
 
         cap.release()
 
@@ -233,8 +289,15 @@ class BenchmarkWorker(QThread):
                 self.tracker_failed.emit(tracker_name, err_msg)
                 continue
 
-            # Save configuration snapshot JSON (Section 29, 35)
-            save_tracker_config_snapshot(tracker_name, cfg, str(t_dir / "configuration.json"))
+            # Save configuration snapshot JSON with model parameters (Section 29, 35)
+            model_params_snapshot = {
+                "confidence_threshold": detector_config.get("conf_thresh", 0.55),
+                "nms_iou_threshold": detector_config.get("iou_thresh", 0.45),
+                "imgsz": detector_config.get("imgsz", 1280),
+                "batch_size": detector_config.get("batch_size", 1),
+                "rect": detector_config.get("rect", True)
+            }
+            save_tracker_config_snapshot(tracker_name, cfg, str(t_dir / "configuration.json"), model_parameters=model_params_snapshot)
 
             # Clone counting lines for this specific tracker
             tracker_counting_engine = CountingEngine()

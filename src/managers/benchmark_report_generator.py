@@ -92,11 +92,14 @@ class BenchmarkReportGenerator:
                 f"Dim > {detector_config.get('nested_box_dimension_ratio', 3.0):.1f}× | "
                 f"Gap > {conf_gap_pct:.0f}%"
             )
+            rect_val = detector_config.get("rect", True)
+            rect_str = "Enabled (rect=True)" if rect_val else "Disabled"
             meta_rows = [
                 ["Video Resolution", f"{video_metadata.get('width', 0)}x{video_metadata.get('height', 0)}", "Video Framerate", f"{video_metadata.get('fps', 0):.1f} FPS"],
                 ["Total Frames", str(video_metadata.get('frame_count', 0)), "Duration", f"{video_metadata.get('duration_sec', 0):.1f}s"],
-                ["YOLO Detector", str(detector_config.get('model', 'YOLOv11-S')), "Confidence Cutoff", str(detector_config.get('conf_thresh', 0.50))],
-                ["IoU / NMS Thresh", str(detector_config.get('iou_thresh', 0.45)), "Input Image Size", f"{detector_config.get('imgsz', 1280)} px"],
+                ["YOLO Model", str(detector_config.get('model', 'YOLOv11-S')), "Confidence Threshold", str(detector_config.get('conf_thresh', 0.50))],
+                ["NMS IoU Threshold", str(detector_config.get('iou_thresh', 0.45)), "Input Size (imgsz)", f"{detector_config.get('imgsz', 1280)} px"],
+                ["Batch Size", str(detector_config.get('batch_size', 1)), "Rectangular Inference", rect_str],
                 ["Motion Model", str(tracker_metadata.get('motion_model', 'N/A')), "Appearance ReID", str(tracker_metadata.get('appearance_model', 'None'))],
                 ["Nested Box Suppression", nested_str, "Suppression Filter", "100% Contained Same-Class"]
             ]
@@ -279,6 +282,28 @@ class BenchmarkReportGenerator:
                 story.append(Paragraph(f"Empirical Evaluation Report | Source: <b>{v_meta.get('filename', 'Traffic Video')}</b> | Common Frozen YOLOv11 Detector", sub_style))
             story.append(Spacer(1, 10))
 
+            # Model & Video Configuration Block
+            det_cfg = comparison_summary.get("detector_config", {})
+            rect_val = det_cfg.get("rect", True)
+            rect_str = "Enabled (rect=True)" if rect_val else "Disabled"
+            cfg_rows = [
+                ["Video File", str(v_meta.get('filename', 'Traffic Video')), "Resolution / FPS", f"{v_meta.get('width', 0)}x{v_meta.get('height', 0)} @ {v_meta.get('fps', 0):.1f} FPS"],
+                ["YOLO Model", str(det_cfg.get('model', 'YOLOv11-S')), "Confidence Threshold", str(det_cfg.get('conf_thresh', 0.55))],
+                ["NMS IoU Threshold", str(det_cfg.get('iou_thresh', 0.45)), "Input Size (imgsz)", f"{det_cfg.get('imgsz', 1280)} px"],
+                ["Batch Size", str(det_cfg.get('batch_size', 1)), "Rectangular Inference", rect_str]
+            ]
+            cfg_table = Table(cfg_rows, colWidths=[135, 135, 135, 135])
+            cfg_table.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#F8FAFC')),
+                ('BACKGROUND', (2, 0), (2, -1), colors.HexColor('#F8FAFC')),
+                ('FONTNAME', (0, 0), (0, -1), 'Helvetica-Bold'),
+                ('FONTNAME', (2, 0), (2, -1), 'Helvetica-Bold'),
+                ('FONTSIZE', (0, 0), (-1, -1), 8),
+                ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#CBD5E1')),
+                ('PADDING', (0, 0), (-1, -1), 3),
+            ]))
+            story.append(cfg_table)
+            story.append(Spacer(1, 10))
 
             # 2. Executive Winner Podium
             winner = comparison_summary.get("winner", {})

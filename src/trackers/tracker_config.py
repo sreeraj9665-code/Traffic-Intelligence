@@ -1,6 +1,6 @@
 import json
 import os
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from pathlib import Path
 from src.utils.logger import app_logger
 
@@ -379,9 +379,10 @@ def get_all_default_tracker_configs() -> Dict[str, Dict[str, Any]]:
     return {t_name: get_default_tracker_config(t_name) for t_name in TRACKER_CONFIG_SCHEMAS}
 
 
-def save_tracker_config_snapshot(tracker_name: str, config: Dict[str, Any], output_path: str):
+def save_tracker_config_snapshot(tracker_name: str, config: Dict[str, Any], output_path: str, model_parameters: Optional[Dict[str, Any]] = None):
     """
     Saves a frozen configuration snapshot JSON for a specific run (Section 35).
+    Includes tracker parameters and optional model parameters.
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     snapshot = {
@@ -389,6 +390,8 @@ def save_tracker_config_snapshot(tracker_name: str, config: Dict[str, Any], outp
         "version": TRACKER_CONFIG_SCHEMAS.get(tracker_name, {}).get("version", "1.0.0"),
         "parameters": config
     }
+    if model_parameters:
+        snapshot["model_parameters"] = model_parameters
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(snapshot, f, indent=4)
     app_logger.info(f"Saved configuration snapshot for {tracker_name} to {output_path}")
