@@ -89,3 +89,61 @@ def bbox_bottom_center(bbox: Tuple[float, float, float, float]) -> Tuple[float, 
     """
     x1, y1, x2, y2 = bbox
     return ((x1 + x2) / 2.0, y2)
+
+def line_length(line: Tuple[Tuple[float, float], Tuple[float, float]]) -> float:
+    """
+    Euclidean length of the directed segment A -> B.
+    """
+    (ax, ay), (bx, by) = line
+    return math.hypot(bx - ax, by - ay)
+
+def line_unit_normal(line: Tuple[Tuple[float, float], Tuple[float, float]]) -> Tuple[float, float]:
+    """
+    Unit normal n of the directed line A -> B, pointing to the LEFT of A -> B.
+
+    This is the same vector draw_detections() renders as the FORWARD arrow, and it
+    is the direction in which line_side() increases. A point P with
+    dot(P - A, n) > 0 lies on the forward side of the line.
+
+    Returns (0.0, 0.0) for a degenerate (zero-length) line.
+    """
+    (ax, ay), (bx, by) = line
+    dx, dy = bx - ax, by - ay
+    length = math.hypot(dx, dy)
+    if length < 1e-9:
+        return (0.0, 0.0)
+    return (-dy / length, dx / length)
+
+def signed_perp_offset(point: Tuple[float, float],
+                       line: Tuple[Tuple[float, float], Tuple[float, float]]) -> float:
+    """
+    Signed perpendicular distance d from point P to the infinite line through A -> B,
+    measured along the unit normal returned by line_unit_normal().
+
+    Identity this relies on:
+        line_side(P, line) == dot(P - A, (-dy, dx))
+    so dividing line_side() by the segment length yields the true signed distance
+    while inheriting the existing sign convention exactly, rather than restating it.
+
+    Returns 0.0 for a degenerate (zero-length) line.
+    """
+    length = line_length(line)
+    if length < 1e-9:
+        return 0.0
+    return line_side(point, line) / length
+
+def projection_param(point: Tuple[float, float],
+                     line: Tuple[Tuple[float, float], Tuple[float, float]]) -> float:
+    """
+    Parameter t of the projection of P onto A -> B, where t = 0 at A and t = 1 at B.
+    Used to bound a band by the drawn line's own extent.
+
+    Returns 0.0 for a degenerate (zero-length) line.
+    """
+    (ax, ay), (bx, by) = line
+    px, py = point
+    dx, dy = bx - ax, by - ay
+    denom = dx * dx + dy * dy
+    if denom < 1e-9:
+        return 0.0
+    return ((px - ax) * dx + (py - ay) * dy) / denom
