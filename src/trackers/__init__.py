@@ -5,7 +5,8 @@ from src.trackers.tracker_config import (
     TRACKER_CONFIG_SCHEMAS,
     get_default_tracker_config,
     get_all_default_tracker_configs,
-    save_tracker_config_snapshot
+    save_tracker_config_snapshot,
+    LANE_IDENTIFICATION_DEFAULT_CONFIG
 )
 
 __all__ = [
@@ -16,5 +17,7 @@ __all__ = [
     "TRACKER_CONFIG_SCHEMAS",
     "get_default_tracker_config",
     "get_all_default_tracker_configs",
-    "save_tracker_config_snapshot"
+    "save_tracker_config_snapshot",
+    "LANE_IDENTIFICATION_DEFAULT_CONFIG"
 ]
+

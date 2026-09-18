@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QGroupBox, QGridLayout, QScrollArea, QProgressBar,
     QMessageBox, QFrame, QTableWidget, QTableWidgetItem, QHeaderView,
     QFileDialog, QSplitter, QRadioButton, QButtonGroup, QInputDialog,
-    QSizePolicy, QDoubleSpinBox, QSpinBox
+    QSizePolicy, QDoubleSpinBox, QSpinBox, QComboBox
 )
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QColor
@@ -896,10 +896,48 @@ class TrackerBenchmarkView(QWidget):
         h_conf_gap.addWidget(self.spin_nested_conf_gap)
         c3_layout.addLayout(h_conf_gap)
 
-        c3_layout.addStretch()
         cards_layout.addWidget(card3, stretch=1)
 
         params_layout.addLayout(cards_layout)
+
+        # Lane Identification Algorithm Selector Card
+        lane_card = QFrame()
+        lane_card.setStyleSheet("""
+            QFrame {
+                background-color: #0B132B; border: 1px solid #1E293B;
+                border-radius: 8px; padding: 10px; margin-top: 4px;
+            }
+        """)
+        lane_layout = QHBoxLayout(lane_card)
+        lane_layout.setContentsMargins(12, 8, 12, 8)
+        lane_layout.setSpacing(16)
+
+        lbl_lane_icon = QLabel("🛣️ Lane Identification Algorithm:")
+        lbl_lane_icon.setStyleSheet("color: #38BDF8; font-size: 13px; font-weight: bold;")
+        lane_layout.addWidget(lbl_lane_icon)
+
+        self.combo_lane_method = QComboBox()
+        self.combo_lane_method.setStyleSheet("""
+            QComboBox {
+                background-color: #1E293B; color: #F8FAFC; border: 1px solid #38BDF8;
+                border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: bold; min-width: 320px;
+            }
+            QComboBox::drop-down { border: none; }
+            QComboBox QAbstractItemView {
+                background-color: #0F172A; color: white; selection-background-color: #0284C7;
+            }
+        """)
+        self.combo_lane_method.addItem("🚀 Movement & Lateral GMM Clustering (Superior / Recommended)", "clustering")
+        self.combo_lane_method.addItem("📊 Spatial Occupancy & Corridor Valleys (Classic BBox Method)", "spatial_occupancy")
+        self.combo_lane_method.setToolTip(
+            "Select the lane identification algorithm to execute on tracking trajectories.\n"
+            "• Movement & Lateral GMM Clustering: Discovers lanes via trajectory movements, tied-variance GMM with BIC, and 2W/3W kerbside stream passes.\n"
+            "• Spatial Occupancy: Classic method accumulating bounding box pixels into occupancy heatmaps with valley cutting."
+        )
+        lane_layout.addWidget(self.combo_lane_method)
+        lane_layout.addStretch()
+
+        params_layout.addWidget(lane_card)
 
         # Action Buttons Row
         act_row = QHBoxLayout()
@@ -1760,6 +1798,10 @@ class TrackerBenchmarkView(QWidget):
         for bar in self.progress_bars.values():
             bar.setValue(0)
 
+        selected_lane_method = "clustering"
+        if hasattr(self, "combo_lane_method"):
+            selected_lane_method = self.combo_lane_method.currentData() or "clustering"
+
         self.benchmark_worker = BenchmarkWorker(
             video_path=self.current_video_path,
             selected_trackers=selected,
@@ -1767,7 +1809,8 @@ class TrackerBenchmarkView(QWidget):
             inference_engine=self.inference_engine,
             counting_lines=lines,
             ground_truth_manager=self.gt_manager,
-            class_colors=self.classes_manager.class_colors if self.classes_manager else {}
+            class_colors=self.classes_manager.class_colors if self.classes_manager else {},
+            lane_method=selected_lane_method
         )
 
         self.benchmark_worker.phase_changed.connect(self.set_phase)

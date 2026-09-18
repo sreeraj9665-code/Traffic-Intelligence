@@ -60,15 +60,22 @@ def draw_detections(
     trails: Optional[Dict[int, List[Tuple[float, float]]]] = None,
     counting_lines: Optional[List[Any]] = None,
     rois: Optional[List[Any]] = None,
-    debug_mode: bool = False
+    debug_mode: bool = False,
+    lanes: Optional[List[Any]] = None
 ) -> np.ndarray:
     """
-    Draws bounding boxes, labels, confidence scores, counting lines, ROIs, and vehicle trails onto an image copy.
+    Draws bounding boxes, labels, confidence scores, counting lines, ROIs, vehicle trails, and lanes onto an image copy.
     Strictly enforces:
     - Yellow trajectory trails rendered ONLY for confirmed tracks with len(pts) >= 4 measured points
     - Visual Debug Mode: Candidate Tracks (Grey box, no ID), Confirmed Tracks (Green/Category box, ID + trail)
+    - Lanes drawn underneath detections so vehicle bounding boxes and counting lines remain clear
     """
     img_draw = image.copy()
+
+    # Draw Lanes if present
+    if lanes:
+        from src.lane_identification.lane_detector import LaneDetector
+        img_draw = LaneDetector.draw_lanes(img_draw, lanes, show_boundaries=True, show_badges=True)
 
     # Draw ROIs if present
     if rois:

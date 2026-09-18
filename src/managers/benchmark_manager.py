@@ -56,7 +56,8 @@ class BenchmarkWorker(QThread):
         counting_lines: List[CountingLine],
         ground_truth_manager: GroundTruthManager,
         class_colors: Dict[str, tuple],
-        output_base_dir: Optional[str] = None
+        output_base_dir: Optional[str] = None,
+        lane_method: str = "clustering"
     ):
         super().__init__()
         self.video_path = video_path
@@ -67,6 +68,7 @@ class BenchmarkWorker(QThread):
         self.ground_truth_manager = ground_truth_manager
         self.class_colors = class_colors
         self.output_base_dir = output_base_dir
+        self.lane_method = lane_method
 
         self._is_cancelled = False
         self._is_paused = False
@@ -475,6 +477,56 @@ class BenchmarkWorker(QThread):
             ExportManager.export_json(summary_metrics, tracker_detections_log, str(t_dir / f"{stem}_data.json"))
             ExportManager.export_csv(tracker_detections_log, str(t_dir / f"{stem}_detections.csv"))
             ExportManager.export_excel(summary_metrics, tracker_detections_log, str(t_dir / f"{stem}_summary.xlsx"))
+
+            # Automatic Lane Identification (lanes.json, track_lane_assignment.csv, lanes_overlay.png, etc.)
+            discovered_lanes: List[Any] = []
+            try:
+                from src.lane_identification.lane_detector import LaneDetector
+                lane_detector = LaneDetector({"lane_method": getattr(self, "lane_method", "clustering")})
+                discovered_lanes = lane_detector.detect_lanes(
+                    tracker_detections_log,
+                    video_id=stem,
+                    frame_size=(video_metadata.get("width", 1920), video_metadata.get("height", 1080))
+                )
+                lane_detector.export_lanes_json(str(t_dir / "lanes.json"), video_id=stem)
+                lane_detector.export_track_assignments_csv(str(t_dir / "track_lane_assignment.csv"))
+                lane_detector.export_diagnostics_json(str(t_dir / "lane_diagnostics.json"))
+                lane_detector.export_heatmap_image(str(t_dir / "lane_occupancy_heatmap.png"))
+                lane_detector.export_overlay_image(str(t_dir / "lanes_overlay.png"), heatmap_path=str(t_dir / "lane_occupancy_heatmap.png"))
+                lane_detector.export_heatmaps_folder(str(t_dir / "heatmaps"))
+            except Exception as lane_ex:
+                app_logger.warning(f"Automatic Lane Identification encountered an issue for {tracker_name}: {lane_ex}")
+
+            # Second-pass: overlay discovered lanes onto the annotated video
+            if discovered_lanes:
+                try:
+                    from src.lane_identification.lane_detector import LaneDetector as _LD
+                    _lane_src = annotated_vid_path
+                    _lane_tmp = str(t_dir / f"{stem}_annotated_lanes_tmp{ext}")
+                    _cap_lane = cv2.VideoCapture(_lane_src)
+                    if _cap_lane.isOpened():
+                        _lw = int(_cap_lane.get(cv2.CAP_PROP_FRAME_WIDTH))
+                        _lh = int(_cap_lane.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        _lfps = _cap_lane.get(cv2.CAP_PROP_FPS) or fps
+                        _lane_writer = cv2.VideoWriter(_lane_tmp, fourcc, _lfps, (_lw, _lh))
+                        while True:
+                            ret_l, frame_l = _cap_lane.read()
+                            if not ret_l:
+                                break
+                            frame_l = _LD.draw_lanes(frame_l, discovered_lanes, show_boundaries=True, show_badges=True)
+                            _lane_writer.write(frame_l)
+                        _cap_lane.release()
+                        _lane_writer.release()
+                        # Replace original annotated video with the lane-overlaid version
+                        try:
+                            os.replace(_lane_tmp, _lane_src)
+                            app_logger.info(f"Lane overlays burned into annotated video: {_lane_src}")
+                        except Exception as _rep_ex:
+                            app_logger.warning(f"Could not replace annotated video with lane overlay: {_rep_ex}")
+                    else:
+                        _cap_lane.release()
+                except Exception as lane_vid_ex:
+                    app_logger.warning(f"Failed to overlay lanes onto annotated video for {tracker_name}: {lane_vid_ex}")
 
             # 2. Existing standard report PDF (SOURCE_report.pdf)
             ReportGenerator.generate_pdf_report(

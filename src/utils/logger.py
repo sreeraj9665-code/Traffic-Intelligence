@@ -21,8 +21,12 @@ def _qt_log_sink(message):
 
 def setup_logger(log_dir: str = "logs"):
     log_path = Path(log_dir)
-    log_path.mkdir(parents=True, exist_ok=True)
     log_file = log_path / "trafficvision.log"
+    if hasattr(sys.stdout, 'reconfigure'):
+        try:
+            sys.stdout.reconfigure(encoding='utf-8')
+        except Exception:
+            pass
 
     try:
         from loguru import logger

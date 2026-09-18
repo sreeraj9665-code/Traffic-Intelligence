@@ -372,6 +372,40 @@ def get_default_tracker_config(tracker_name: str) -> Dict[str, Any]:
     return {k: v["default"] for k, v in schema["parameters"].items()}
 
 
+LANE_IDENTIFICATION_DEFAULT_CONFIG: Dict[str, Any] = {
+    "min_track_duration_frames": 15,
+    "min_trajectory_points": 10,
+    "min_trajectory_distance_px": 50.0,
+    "min_avg_confidence": 0.35,
+    "max_gapped_frames": 10,
+    "occupancy_downscale_factor": 1,
+    "min_corridor_area_px": 5000,
+    "corridor_merge_distance_px": 20,
+    "occupancy_threshold_percentile": 30.0,
+    "morph_kernel_size": 7,
+    "centerline_smoothing": 5,
+    "centerline_num_points": 31,
+    "curvature_straight_threshold": 0.05,
+    "min_lane_width_px": 25.0,
+    "min_lane_support": 3,
+    "lane_confidence_thresh": 0.50,
+    "lane_separation_thresh": 35.0,
+    "cars_only": True,
+    "diagonal_band_width_ratio": 0.10,
+    "diagonal_trim_start_ratio": 0.30,
+    "diagonal_trim_end_ratio": 0.30,
+    # Directional streamline overlay configuration
+    "streamline_grid_cell_size": 32,       # Pixels per coarse grid cell for velocity downsampling
+    "streamline_min_confidence": 0.25,     # Min directional confidence to seed/draw streamlines
+    "streamline_seed_spacing": 3,          # Grid cells between seed points
+    "streamline_step_size": 0.5,           # Sub-cell Euler integration step size
+    "streamline_max_steps": 120,           # Max integration steps per streamline
+    "streamline_color_bgr": [255, 140, 0], # Base blue color (BGR) — actual color uses gradient
+    "streamline_thickness": 2,             # Streamline line thickness in pixels
+    "streamline_arrow_tip_length": 0.15,   # Arrowhead size as fraction of last segment
+}
+
+
 def get_all_default_tracker_configs() -> Dict[str, Dict[str, Any]]:
     """
     Returns default configurations for all 6 trackers.
@@ -379,10 +413,16 @@ def get_all_default_tracker_configs() -> Dict[str, Dict[str, Any]]:
     return {t_name: get_default_tracker_config(t_name) for t_name in TRACKER_CONFIG_SCHEMAS}
 
 
-def save_tracker_config_snapshot(tracker_name: str, config: Dict[str, Any], output_path: str, model_parameters: Optional[Dict[str, Any]] = None):
+def save_tracker_config_snapshot(
+    tracker_name: str,
+    config: Dict[str, Any],
+    output_path: str,
+    model_parameters: Optional[Dict[str, Any]] = None,
+    lane_identification_config: Optional[Dict[str, Any]] = None
+):
     """
     Saves a frozen configuration snapshot JSON for a specific run (Section 35).
-    Includes tracker parameters and optional model parameters.
+    Includes tracker parameters, optional model parameters, and lane identification parameters.
     """
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     snapshot = {
@@ -392,6 +432,8 @@ def save_tracker_config_snapshot(tracker_name: str, config: Dict[str, Any], outp
     }
     if model_parameters:
         snapshot["model_parameters"] = model_parameters
+    snapshot["lane_identification"] = lane_identification_config or LANE_IDENTIFICATION_DEFAULT_CONFIG
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(snapshot, f, indent=4)
     app_logger.info(f"Saved configuration snapshot for {tracker_name} to {output_path}")
+
