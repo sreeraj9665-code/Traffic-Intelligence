@@ -29,6 +29,11 @@ class ProjectManager:
             }
         }
 
+    @property
+    def project_dir(self) -> str:
+        """Directory containing the current project file, or "" when unsaved."""
+        return os.path.dirname(self.project_path) if self.project_path else ""
+
     def create_new_project(self, name: str, project_dir: str) -> str:
         self.project_name = name
         filename = f"{name.lower().replace(' ', '_')}.tvproj"
