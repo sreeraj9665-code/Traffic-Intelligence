@@ -5,6 +5,13 @@ import cv2
 from typing import List, Dict, Any, Optional
 from src.utils.logger import app_logger
 
+def _sheet_name(name: str) -> str:
+    """Excel sheet names are capped at 31 chars and reject [ ] : * ? / and backslash."""
+    bad = set('[]:*?/\\')
+    clean = "".join(ch for ch in str(name) if ch not in bad).strip()
+    return (clean[:31] or "Sheet")
+
+
 class ExportManager:
     """
     Exports traffic analysis results to CSV, Excel, JSON, and text logs.
@@ -121,7 +128,9 @@ class ExportManager:
                         "Unique Vehicles Tracked": u_cnt
                     })
                 df_rbml = pd.DataFrame(rbml_rows)
-                df_rbml.to_excel(writer, sheet_name="RBML Specific Summary", index=False)
+                df_rbml.to_excel(writer, sheet_name="RBML Legacy 7-cat", index=False)
+
+                ExportManager._write_detail_sheets(writer, summary_metrics)
 
             app_logger.info(f"Exported Excel report to {output_path}")
             return True
@@ -131,6 +140,126 @@ class ExportManager:
             # Fallback to CSV format report
             csv_path = output_path.replace(".xlsx", ".csv")
             return ExportManager.export_csv(detections_log, csv_path)
+
+    @staticmethod
+    def export_lane_images(lane_detector: Any, out_dir: str) -> Dict[str, str]:
+        """
+        Write the lane visualisations and return their paths, keyed for the report.
+
+        These are the most legible output the lane pipeline produces - the overlay
+        shows discovered lanes against the density field and the per-class heatmaps
+        show which lanes each vehicle type actually uses - so they belong in the
+        report rather than only as loose files in the output folder.
+        """
+        import os as _os
+        paths: Dict[str, str] = {}
+        try:
+            _os.makedirs(out_dir, exist_ok=True)
+            heat = _os.path.join(out_dir, "lane_occupancy_heatmap.png")
+            lane_detector.export_heatmap_image(heat)
+            if _os.path.exists(heat):
+                paths["occupancy_heatmap"] = heat
+
+            overlay = _os.path.join(out_dir, "lanes_overlay.png")
+            lane_detector.export_overlay_image(overlay, heatmap_path=heat)
+            if _os.path.exists(overlay):
+                paths["lanes_overlay"] = overlay
+
+            per_class = _os.path.join(out_dir, "heatmaps")
+            lane_detector.export_heatmaps_folder(per_class)
+            if _os.path.isdir(per_class):
+                for fn in sorted(_os.listdir(per_class)):
+                    if fn.startswith("heatmap_") and fn.endswith(".png"):
+                        key = fn[len("heatmap_"):-len(".png")]
+                        paths["class_" + key] = _os.path.join(per_class, fn)
+        except Exception as ex:
+            app_logger.warning(f"Lane image export failed: {ex}")
+        return paths
+
+    @staticmethod
+    def _write_detail_sheets(writer, summary_metrics: Dict[str, Any]) -> None:
+        """
+        Per-line, per-lane, cross-tab and raw-crossing sheets.
+
+        These all derive from the crossing rows, which carry one entry per counted
+        crossing with its lane. A run produced before that record existed simply
+        has no rows here rather than silently empty tables elsewhere.
+        """
+        import pandas as pd
+        from src.core import rbml_classification as RBML
+        from src.managers.report_generator import build_tables, UNASSIGNED, NOISE
+
+        T = build_tables(summary_metrics)
+
+        # RBML fuel profile (MS / HSD / clubbed)
+        agg, grp = T["rbml"], T["rbml_groups"]
+        rows = [{"Fuel Group": g, "RBML Category": c, "Count": agg.get(c, 0),
+                 "Split Pending": RBML.PENDING.get(c, "")}
+                for g, c in RBML.CATEGORIES]
+        rows += [{"Fuel Group": "", "RBML Category": "MS TOTAL", "Count": grp.get(RBML.MS, 0), "Split Pending": ""},
+                 {"Fuel Group": "", "RBML Category": "HSD TOTAL", "Count": grp.get(RBML.HSD, 0), "Split Pending": ""},
+                 {"Fuel Group": "", "RBML Category": "MS/HSD UNRESOLVED", "Count": grp.get(RBML.CLUBBED, 0), "Split Pending": ""},
+                 {"Fuel Group": "", "RBML Category": "TOTAL", "Count": grp.get("Total", 0), "Split Pending": ""},
+                 {"Fuel Group": "", "RBML Category": "Excluded (bicycle)", "Count": T["rbml_excluded"], "Split Pending": ""}]
+        pd.DataFrame(rows).to_excel(writer, sheet_name="RBML Fuel Profile", index=False)
+
+        if not T["has_events"]:
+            return
+
+        # One sheet per counting line
+        for i, line in enumerate(summary_metrics.get("line_summary") or [], start=1):
+            cc = line.get("class_counts") or {}
+            if not cc:
+                continue
+            fwd = line.get("forward_class_counts") or {}
+            rev = line.get("reverse_class_counts") or {}
+            rows = [{"Vehicle Class": k, "Forward": fwd.get(k, 0), "Reverse": rev.get(k, 0),
+                     "Total": v,
+                     "RBML Category": (RBML.map_class(k) or ("", "excluded"))[1]}
+                    for k, v in sorted(cc.items(), key=lambda kv: -kv[1])]
+            pd.DataFrame(rows).to_excel(
+                writer, sheet_name=_sheet_name("Line %d %s" % (i, line.get("name", ""))),
+                index=False)
+
+        # One sheet per lane
+        for lane in T["lanes"]:
+            rows = [{"Vehicle Class": c,
+                     "Count": T["lane_class"].get((lane, c), 0),
+                     "RBML Category": (RBML.map_class(c) or ("", "excluded"))[1]}
+                    for c in sorted(T["class_counts"], key=lambda k: -T["class_counts"][k])]
+            rows = [r for r in rows if r["Count"]]
+            if not rows:
+                continue
+            pd.DataFrame(rows).to_excel(
+                writer, sheet_name=_sheet_name("Lane %s" % lane), index=False)
+
+        # Cross-tabs
+        lanes = T["lanes"]
+        for name, keys, counter in (
+            ("Lane x Line", T["lines"], T["lane_line"]),
+            ("Lane x Class", sorted(T["class_counts"], key=lambda k: -T["class_counts"][k]), T["lane_class"]),
+            ("Lane x RBML", [c for _, c in RBML.CATEGORIES], T["lane_rbml"]),
+        ):
+            rows = []
+            for k in keys:
+                row = {"Row": k}
+                row.update({ln: counter.get((ln, k), 0) for ln in lanes})
+                row["Total"] = sum(counter.get((ln, k), 0) for ln in lanes)
+                rows.append(row)
+            pd.DataFrame(rows).to_excel(writer, sheet_name=_sheet_name(name), index=False)
+
+        # Lane metadata as discovered
+        if summary_metrics.get("lanes"):
+            pd.DataFrame([{k: v for k, v in l.items()
+                           if not isinstance(v, (list, dict))}
+                          for l in summary_metrics["lanes"]]).to_excel(
+                writer, sheet_name="Lane Geometry", index=False)
+
+        # Raw crossing rows - the audit trail every other sheet is derived from
+        ev = summary_metrics.get("crossing_events") or []
+        if ev:
+            pd.DataFrame([{k: v for k, v in e.items() if k != "point"} for e in ev]).to_excel(
+                writer, sheet_name="Crossing Events", index=False)
 
     @staticmethod
     def export_json(summary_metrics: Dict[str, Any], detections_log: List[Dict[str, Any]], output_path: str) -> bool:

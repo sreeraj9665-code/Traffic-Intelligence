@@ -5,7 +5,8 @@ from typing import Any, Optional
 
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel,
                              QFileDialog, QSplitter, QGroupBox, QTableWidget, QTableWidgetItem,
-                             QHeaderView, QRadioButton, QButtonGroup)
+                             QHeaderView, QRadioButton, QButtonGroup, QSlider,
+                             QProgressBar)
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 
@@ -38,6 +39,9 @@ class VideoView(QWidget):
         self.worker: Optional[VideoWorker] = None
         self.current_video_path: Optional[str] = None
         self.last_frame: Optional[np.ndarray] = None
+        # Band half-width h in absolute pixels. 0 = band off, which is the
+        # pure line-crossing path every existing benchmark number was measured on.
+        self.band_half_width: int = 0
 
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(12, 12, 12, 12)
@@ -120,6 +124,31 @@ class VideoView(QWidget):
         line_sub_box.addWidget(btn_del_line)
         line_sub_box.addWidget(btn_clear_lines)
         line_layout.addLayout(line_sub_box)
+
+        # Counting Band width. The band turns the drawn line into a finite-width
+        # region and makes traversal a percentage rather than a yes/no crossing.
+        self.lbl_band_width = QLabel("Band width h: OFF (line crossing)")
+        self.lbl_band_width.setStyleSheet("color: #C084FC; font-size: 11px; font-weight: bold;")
+        line_layout.addWidget(self.lbl_band_width)
+
+        self.slider_band_width = QSlider(Qt.Orientation.Horizontal)
+        self.slider_band_width.setMinimum(0)
+        self.slider_band_width.setMaximum(200)
+        self.slider_band_width.setSingleStep(1)
+        self.slider_band_width.setPageStep(5)
+        self.slider_band_width.setValue(self.band_half_width)
+        self.slider_band_width.setToolTip(
+            "Half-width h of the counting band, in pixels. 0 disables the band."
+            "\n\n"
+            "The band samples points rather than testing segment crossings, so a "
+            "band thinner than one frame of vehicle motion is jumped over and the "
+            "vehicle is never evidenced. h must be at least ~5x the fastest "
+            "per-frame displacement (roughly 60-70px at 12-14 px/frame) or "
+            "vehicles will be under-counted."
+        )
+        self.slider_band_width.valueChanged.connect(self._on_band_width_changed)
+        line_layout.addWidget(self.slider_band_width)
+
         left_layout.addWidget(group_line)
 
         # Line / Zone Counters Table
@@ -153,6 +182,23 @@ class VideoView(QWidget):
         self.timeline = TimelineWidget()
         self.timeline.play_toggled.connect(self._on_timeline_play_toggled)
         main_layout.addWidget(self.timeline)
+
+        # Post-processing stage indicator. Lane identification runs after the video
+        # loop as one blocking call, so it reports no percentage - the bar runs
+        # indeterminate rather than showing an invented number.
+        stage_row = QHBoxLayout()
+        self.lbl_stage = QLabel("")
+        self.lbl_stage.setStyleSheet("color: #C084FC; font-size: 11px; font-weight: bold;")
+        self.bar_stage = QProgressBar()
+        self.bar_stage.setRange(0, 100)
+        self.bar_stage.setValue(0)
+        self.bar_stage.setFixedHeight(14)
+        self.bar_stage.setTextVisible(False)
+        self.bar_stage.setVisible(False)
+        self.lbl_stage.setVisible(False)
+        stage_row.addWidget(self.lbl_stage)
+        stage_row.addWidget(self.bar_stage, 1)
+        main_layout.addLayout(stage_row)
 
     def _open_video_dialog(self):
         file_path, _ = QFileDialog.getOpenFileName(self, "Select Video File", "", "Videos (*.mp4 *.avi *.mov *.mkv *.flv *.wmv)")
@@ -202,7 +248,9 @@ class VideoView(QWidget):
         )
         self.worker.frame_processed.connect(self._on_frame_processed)
         self.worker.processing_finished.connect(self._on_processing_finished)
+        self.worker.stage_changed.connect(self._on_stage_changed)
         self.worker.start()
+        self.slider_band_width.setEnabled(False)
         app_logger.info("Started background video processing worker thread")
 
     def _on_frame_processed(self, annotated_frame: np.ndarray, detections: list, frame_idx: int, fps: float, progress: float):
@@ -214,6 +262,7 @@ class VideoView(QWidget):
 
     def _on_processing_finished(self, summary: dict):
         self.worker = None
+        self.slider_band_width.setEnabled(True)
         out_folder = summary.get("output_folder", "")
         out_vid = summary.get("output_video_path", "")
         orig_vid = summary.get("original_video_path", "")
@@ -269,6 +318,7 @@ class VideoView(QWidget):
         if self.worker:
             self.worker.cancel()
             self.worker = None
+        self.slider_band_width.setEnabled(True)
 
     def _open_benchmark_flow(self):
         w = self.window()
@@ -289,6 +339,7 @@ class VideoView(QWidget):
         if self.worker:
             self.worker.cancel()
             self.worker = None
+        self.slider_band_width.setEnabled(True)
 
         self.current_video_path = None
         self.last_frame = None
@@ -299,6 +350,54 @@ class VideoView(QWidget):
         self.counting_engine.reset()
         self._update_counter_table()
         app_logger.info("Unloaded and cleared current video analysis state.")
+
+    def _on_stage_changed(self, stage: str, status: str):
+        """Post-loop stage feedback: running shows a busy bar, done/failed resolve it."""
+        self.lbl_stage.setVisible(True)
+        self.bar_stage.setVisible(True)
+        if status == "running":
+            self.lbl_stage.setText(f"{stage}...")
+            self.bar_stage.setRange(0, 0)          # Qt busy indicator
+        elif status == "done":
+            self.lbl_stage.setText(f"{stage}: done")
+            self.bar_stage.setRange(0, 100)
+            self.bar_stage.setValue(100)
+        else:
+            self.lbl_stage.setText(f"{stage}: failed")
+            self.bar_stage.setRange(0, 100)
+            self.bar_stage.setValue(0)
+
+    def _refresh_overlay(self):
+        """Redraw the static overlay (lines, bands, ROIs) over the last frame."""
+        if self.last_frame is None:
+            return
+        ann = draw_detections(
+            self.last_frame, [], self.classes_manager.class_colors,
+            counting_lines=self.counting_engine.lines,
+            rois=self.roi_engine.rois
+        )
+        self.canvas.set_image(ann)
+
+    def _on_band_width_changed(self, value: int):
+        """
+        Apply h to every existing line and to lines drawn afterwards.
+
+        Rebuilding a band discards the evidence gathered at the old width, so this
+        is blocked while a run is in flight rather than silently resetting the
+        counting state mid-video.
+        """
+        if self.worker is not None:
+            self.slider_band_width.setValue(self.band_half_width)
+            return
+
+        self.band_half_width = int(value)
+        if self.band_half_width <= 0:
+            self.lbl_band_width.setText("Band width h: OFF (line crossing)")
+        else:
+            self.lbl_band_width.setText(f"Band width h: {self.band_half_width} px")
+
+        self.counting_engine.set_band_half_width(float(self.band_half_width))
+        self._refresh_overlay()
 
     def _edit_selected_line(self):
         selected = self.table_counters.currentRow()
@@ -410,7 +509,8 @@ class VideoView(QWidget):
             if not ok_dir:
                 direction = "both"
 
-            line = CountingLine(line_name, (x1, y1), (x2, y2), direction=direction)
+            line = CountingLine(line_name, (x1, y1), (x2, y2), direction=direction,
+                                band_half_width=float(self.band_half_width))
             self.counting_engine.add_line(line)
         else:
             self.roi_engine.add_roi(roi)

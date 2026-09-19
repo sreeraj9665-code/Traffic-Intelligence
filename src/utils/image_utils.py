@@ -97,6 +97,45 @@ def draw_detections(
             p2 = (int(line.p2[0]), int(line.p2[1]))
             direction = getattr(line, "direction", "both").lower()
 
+            # Counting Band, drawn under the line so the line stays readable.
+            # h is the half-width in absolute pixels; the band spans p +/- h along
+            # the unit normal of A->B, which is the same vector the FWD arrow uses.
+            half_width = float(getattr(line, "band_half_width", 0.0) or 0.0)
+            if half_width > 0.0:
+                bdx = float(p2[0] - p1[0])
+                bdy = float(p2[1] - p1[1])
+                blen = np.hypot(bdx, bdy)
+                if blen > 1e-3:
+                    nx, ny = -bdy / blen, bdx / blen
+                    off_x, off_y = nx * half_width, ny * half_width
+                    # Corner order walks the exit face then back along the entry
+                    # face, so the quad is non-self-intersecting.
+                    quad = np.array([
+                        [p1[0] + off_x, p1[1] + off_y],
+                        [p2[0] + off_x, p2[1] + off_y],
+                        [p2[0] - off_x, p2[1] - off_y],
+                        [p1[0] - off_x, p1[1] - off_y],
+                    ], dtype=np.int32).reshape((-1, 1, 2))
+
+                    overlay = img_draw.copy()
+                    cv2.fillPoly(overlay, [quad], (255, 0, 255))
+                    cv2.addWeighted(overlay, 0.18, img_draw, 0.82, 0, img_draw)
+
+                    # Faces: the forward-side face is where a forward traversal
+                    # exits, so it carries the FWD colour and the entry face the
+                    # reverse colour. Both are thin, to stay distinct from the line.
+                    face_fwd_a = (int(p1[0] + off_x), int(p1[1] + off_y))
+                    face_fwd_b = (int(p2[0] + off_x), int(p2[1] + off_y))
+                    face_rev_a = (int(p1[0] - off_x), int(p1[1] - off_y))
+                    face_rev_b = (int(p2[0] - off_x), int(p2[1] - off_y))
+                    cv2.line(img_draw, face_fwd_a, face_fwd_b, (0, 230, 70), 1, cv2.LINE_AA)
+                    cv2.line(img_draw, face_rev_a, face_rev_b, (0, 140, 255), 1, cv2.LINE_AA)
+
+                    # h readout at the A end, offset clear of the "A" endpoint label.
+                    cv2.putText(img_draw, f"h={int(half_width)}px",
+                                (int(p1[0] - 14), int(p1[1] - 22)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 0, 255), 1, cv2.LINE_AA)
+
             # Base Counting Line
             cv2.line(img_draw, p1, p2, (255, 0, 255), 3, cv2.LINE_AA)
             cv2.circle(img_draw, p1, 6, (0, 255, 255), -1)

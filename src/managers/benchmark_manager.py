@@ -33,6 +33,15 @@ TRACKER_FOLDER_NAMES = {
     "BoostTrack++": "BoostTrack++"
 }
 
+def _merge_class_counts(dicts):
+    """Sum per-class counters across lines."""
+    out = {}
+    for d in dicts:
+        for k, v in d.items():
+            out[k] = out.get(k, 0) + v
+    return out
+
+
 class BenchmarkWorker(QThread):
     """
     Multi-Tracker Benchmarking Worker executing the scientific comparison pipeline:
@@ -46,6 +55,7 @@ class BenchmarkWorker(QThread):
     tracker_failed = Signal(str, str)  # tracker_name, error_reason
     benchmark_finished = Signal(dict)  # comparison_summary
     error_occurred = Signal(str, str, str)  # title, message, fix
+    stage_changed = Signal(str, str)  # stage name, status: running | done | failed
 
     def __init__(
         self,
@@ -304,7 +314,14 @@ class BenchmarkWorker(QThread):
             # Clone counting lines for this specific tracker
             tracker_counting_engine = CountingEngine()
             for l in self.counting_lines_template:
-                tracker_counting_engine.add_line(CountingLine(l.name, l.p1, l.p2, l.direction))
+                # The clone is positional, so anything past the first four args has to
+                # be carried explicitly or the band is silently dropped and this path
+                # benchmarks the line while the UI shows a band.
+                tracker_counting_engine.add_line(
+                    CountingLine(l.name, l.p1, l.p2, l.direction,
+                                 band_half_width=getattr(l, "band_half_width", 0.0),
+                                 fps=fps)
+                )
 
             # Video Writer for this tracker's annotated video (Section 28)
             annotated_vid_path = str(t_dir / f"{stem}_annotated{ext}")
@@ -370,7 +387,9 @@ class BenchmarkWorker(QThread):
                     break
 
                 # Update shared counting line logic
-                tracker_counting_engine.update(tracked_dets, adapter.get_trails())
+                tracker_counting_engine.update(tracked_dets, adapter.get_trails(),
+                                               frame_index=frame_idx,
+                                               timestamp=(frame_idx / fps))
 
                 # Log detections
                 for td in tracked_dets:
@@ -470,17 +489,25 @@ class BenchmarkWorker(QThread):
                     "direction": l.direction,
                     "total_count": l.total_count,
                     "forward_count": l.forward_count,
-                    "reverse_count": l.reverse_count
-                } for l in tracker_counting_engine.lines]
+                    "reverse_count": l.reverse_count,
+                    "class_counts": dict(l.class_counts),
+                    "forward_class_counts": dict(l.forward_class_counts),
+                    "reverse_class_counts": dict(l.reverse_class_counts)
+                } for l in tracker_counting_engine.lines],
+                "line_class_counts": _merge_class_counts(
+                    [l.class_counts for l in tracker_counting_engine.lines]),
+                "forward_class_counts": _merge_class_counts(
+                    [l.forward_class_counts for l in tracker_counting_engine.lines]),
+                "reverse_class_counts": _merge_class_counts(
+                    [l.reverse_class_counts for l in tracker_counting_engine.lines]),
+                "crossing_events": [e for l in tracker_counting_engine.lines
+                                    for e in getattr(l, "crossing_events", [])],
             }
-
-            ExportManager.export_json(summary_metrics, tracker_detections_log, str(t_dir / f"{stem}_data.json"))
-            ExportManager.export_csv(tracker_detections_log, str(t_dir / f"{stem}_detections.csv"))
-            ExportManager.export_excel(summary_metrics, tracker_detections_log, str(t_dir / f"{stem}_summary.xlsx"))
 
             # Automatic Lane Identification (lanes.json, track_lane_assignment.csv, lanes_overlay.png, etc.)
             discovered_lanes: List[Any] = []
             try:
+                self.stage_changed.emit("Lane Identification", "running")
                 from src.lane_identification.lane_detector import LaneDetector
                 lane_detector = LaneDetector({"lane_method": getattr(self, "lane_method", "clustering")})
                 discovered_lanes = lane_detector.detect_lanes(
@@ -488,14 +515,32 @@ class BenchmarkWorker(QThread):
                     video_id=stem,
                     frame_size=(video_metadata.get("width", 1920), video_metadata.get("height", 1080))
                 )
+                from src.core import lane_attribution
+                _lane_stats = lane_attribution.attribute_crossings(
+                    [e for l in tracker_counting_engine.lines
+                       for e in getattr(l, "crossing_events", [])],
+                    lane_detector)
+                lane_attribution.attribute_band_evidence(
+                    tracker_counting_engine.lines, lane_detector)
+                summary_metrics["lane_attribution"] = _lane_stats
+                summary_metrics["lanes"] = lane_detector.to_lanes_json_dict(
+                    video_id=stem).get("lanes", [])
+
                 lane_detector.export_lanes_json(str(t_dir / "lanes.json"), video_id=stem)
                 lane_detector.export_track_assignments_csv(str(t_dir / "track_lane_assignment.csv"))
                 lane_detector.export_diagnostics_json(str(t_dir / "lane_diagnostics.json"))
-                lane_detector.export_heatmap_image(str(t_dir / "lane_occupancy_heatmap.png"))
-                lane_detector.export_overlay_image(str(t_dir / "lanes_overlay.png"), heatmap_path=str(t_dir / "lane_occupancy_heatmap.png"))
-                lane_detector.export_heatmaps_folder(str(t_dir / "heatmaps"))
+                summary_metrics["lane_images"] = ExportManager.export_lane_images(
+                    lane_detector, str(t_dir / "lane_images"))
+                self.stage_changed.emit("Lane Identification", "done")
             except Exception as lane_ex:
                 app_logger.warning(f"Automatic Lane Identification encountered an issue for {tracker_name}: {lane_ex}")
+                self.stage_changed.emit("Lane Identification", "failed")
+
+            # Exported after lane attribution, so the reports carry lane_id on every
+            # crossing rather than a column of nulls.
+            ExportManager.export_json(summary_metrics, tracker_detections_log, str(t_dir / f"{stem}_data.json"))
+            ExportManager.export_csv(tracker_detections_log, str(t_dir / f"{stem}_detections.csv"))
+            ExportManager.export_excel(summary_metrics, tracker_detections_log, str(t_dir / f"{stem}_summary.xlsx"))
 
             # Second-pass: overlay discovered lanes onto the annotated video
             if discovered_lanes:

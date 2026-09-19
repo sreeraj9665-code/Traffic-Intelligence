@@ -29,12 +29,13 @@ class CountingLine:
         # Delegating reproduces current behaviour exactly because it IS current
         # behaviour; see tests/test_counting_band.py for the small-h convergence
         # check that compares the two arithmetics rather than bypassing one.
+        self.fps = float(fps) if fps and fps > 0 else 30.0
         self.band_half_width = float(band_half_width) if band_half_width else 0.0
         self.band = None
         if self.band_half_width > 0.0:
             from src.core.counting_band import CountingBand
             self.band = CountingBand(p1, p2, self.band_half_width,
-                                     direction=self.direction, name=name, fps=fps)
+                                     direction=self.direction, name=name, fps=self.fps)
 
         # Reconciliation bookkeeping: a provisional count whose final verdict is not
         # COUNT is withdrawn, and the net movement is reported rather than left
@@ -43,8 +44,44 @@ class CountingLine:
         self.uncertain_count = 0
         self.rejected_count = 0
 
+        # One row per counted crossing. The accumulators above say HOW MANY crossed;
+        # nothing recorded WHICH track crossed WHEN, so a crossing could not be joined
+        # to a lane, a subclass or a band verdict. Every per-lane and per-subclass
+        # table in the reports is a join on this list. Appending moves no counter, so
+        # the inertness gate is unaffected.
+        self.crossing_events: List[Dict[str, Any]] = []
+        self._frame_index: Optional[int] = None
+        self._timestamp: Optional[float] = None
+
+    def set_band_half_width(self, half_width: Optional[float]):
+        """
+        Rebuild the band at a new half-width h, in absolute pixels.
+
+        h <= 0 drops the band and restores the pure line path, so the control that
+        drives this is also the off switch. Evidence accumulated at the previous
+        width is discarded rather than carried over: progress is a fraction of 2h,
+        so records taken at a different h describe a different geometry and are not
+        comparable. Counts already applied are left alone - they are the run's
+        result, not band state.
+        """
+        new_h = float(half_width) if half_width else 0.0
+        if new_h == self.band_half_width:
+            return
+        self.band_half_width = new_h
+        if new_h > 0.0:
+            from src.core.counting_band import CountingBand
+            self.band = CountingBand(self.p1, self.p2, new_h,
+                                     direction=self.direction, name=self.name,
+                                     fps=self.fps)
+        else:
+            self.band = None
+
     def update(self, detections: List[Detection], trails: Dict[int, List[Tuple[float, float]]],
                frame_index: Optional[int] = None, timestamp: Optional[float] = None):
+        # Stashed rather than threaded through _update_line(), whose signature is part
+        # of the frozen legacy path.
+        self._frame_index = frame_index
+        self._timestamp = timestamp
         if self.band is not None:
             self._update_band(detections, trails, frame_index, timestamp)
             return
@@ -80,6 +117,44 @@ class CountingLine:
         self.forward_count = new_fwd
         self.reverse_count = new_rev
 
+    def _record_crossing(self, track_id, direction: int, cls_name: str,
+                         source: str, ev=None, point=None):
+        """Append one crossing row. Audit only - it moves no counter."""
+        row = {
+            "track_id": track_id,
+            "line_name": self.name,
+            "frame": self._frame_index,
+            "timestamp": self._timestamp,
+            "direction": "forward" if direction >= 0 else "reverse",
+            "class_name": cls_name,
+            "source": source,
+            "lane_id": None,          # stamped post-loop, once lanes are known
+            # Where the crossing happened. Lane attribution picks the trajectory
+            # SEGMENT nearest this point rather than the track's modal lane - a
+            # modal lane can name a lane the vehicle was never in while crossing.
+            "point": None if point is None else [float(point[0]), float(point[1])],
+            "withdrawn": False,
+        }
+        if ev is not None:
+            row.update({"verdict": ev.verdict,
+                        "score": round(ev.score, 4),
+                        "max_progress": round(ev.max_progress, 4),
+                        "entered_mid_band": ev.entered_mid_band})
+        self.crossing_events.append(row)
+
+    def _withdraw_crossing(self, track_id, ev=None):
+        """
+        Mark a withdrawn provisional count rather than dropping the row, so the
+        reconciliation stays visible in the report instead of silently vanishing.
+        """
+        for row in reversed(self.crossing_events):
+            if row["track_id"] == track_id and not row["withdrawn"]:
+                row["withdrawn"] = True
+                if ev is not None:
+                    row["verdict"] = ev.verdict
+                    row["reasons"] = "|".join(ev.reasons)
+                return
+
     def _direction_enabled(self, direction: int) -> bool:
         if direction >= 0:
             return self.direction in ["forward", "both"]
@@ -96,6 +171,9 @@ class CountingLine:
                 continue
             self._apply_count(ev.locked_direction, ev.class_name, +1)
             self.counted_ids.add(ev.track_id)
+            pts = trails.get(ev.track_id) or []
+            self._record_crossing(ev.track_id, ev.locked_direction, ev.class_name,
+                                  "band", ev, point=(pts[-1] if pts else None))
             app_logger.info(
                 f"Band '{self.name}' {ev.direction_name.upper()} provisional count: "
                 f"{ev.class_name} #{ev.track_id} (progress {ev.max_progress:.2f})"
@@ -122,6 +200,7 @@ class CountingLine:
 
         self._apply_count(ev.locked_direction, ev.class_name, -1)
         self.counted_ids.discard(ev.track_id)
+        self._withdraw_crossing(ev.track_id, ev)
         self.reconciliation_delta -= 1
         app_logger.info(
             f"Band '{self.name}' withdrew provisional count: {ev.class_name} "
@@ -166,6 +245,8 @@ class CountingLine:
                             self.class_counts[cls_name] = self.class_counts.get(cls_name, 0) + 1
                             self.forward_class_counts[cls_name] = self.forward_class_counts.get(cls_name, 0) + 1
                             self.counted_ids.add(track_id)
+                            self._record_crossing(track_id, 1, cls_name, "line",
+                                                  point=curr_pt)
                             app_logger.info(f"Line '{self.name}' FORWARD count: {cls_name} #{track_id}")
                     elif side_prev > 0 and side_curr <= 0:
                         if self.direction in ["reverse", "both"]:
@@ -173,6 +254,8 @@ class CountingLine:
                             self.class_counts[cls_name] = self.class_counts.get(cls_name, 0) + 1
                             self.reverse_class_counts[cls_name] = self.reverse_class_counts.get(cls_name, 0) + 1
                             self.counted_ids.add(track_id)
+                            self._record_crossing(track_id, -1, cls_name, "line",
+                                                  point=curr_pt)
                             app_logger.info(f"Line '{self.name}' REVERSE count: {cls_name} #{track_id}")
 
     @property
@@ -190,6 +273,7 @@ class CountingLine:
         self.reconciliation_delta = 0
         self.uncertain_count = 0
         self.rejected_count = 0
+        self.crossing_events.clear()
         if self.band is not None:
             self.band.reset()
 
@@ -269,6 +353,15 @@ class CountingEngine:
                 line.direction = direction.lower()
                 return True
         return False
+
+    def set_band_half_width(self, half_width: float):
+        """
+        Apply one band half-width to every line. The band is a property of the run,
+        not of an individual line, so the UI exposes a single control rather than a
+        per-line setting.
+        """
+        for line in self.lines:
+            line.set_band_half_width(half_width)
 
     def clear_lines(self):
         self.lines.clear()

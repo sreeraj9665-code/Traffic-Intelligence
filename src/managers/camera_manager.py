@@ -72,7 +72,9 @@ class CameraWorker(QThread):
             raw_dets = self.inference_engine.process_image(frame)
             filtered_dets = self.roi_engine.filter_detections(raw_dets)
             tracked_dets = self.tracker_engine.update(filtered_dets)
-            self.counting_engine.update(tracked_dets, self.tracker_engine.get_trails())
+            self.counting_engine.update(tracked_dets, self.tracker_engine.get_trails(),
+                                        frame_index=frame_count,
+                                        timestamp=(time.time() - t_start))
 
             t1 = time.time()
             latency_ms = (t1 - t0) * 1000.0

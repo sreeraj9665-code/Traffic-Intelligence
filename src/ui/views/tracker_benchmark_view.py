@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QGroupBox, QGridLayout, QScrollArea, QProgressBar,
     QMessageBox, QFrame, QTableWidget, QTableWidgetItem, QHeaderView,
     QFileDialog, QSplitter, QRadioButton, QButtonGroup, QInputDialog,
-    QSizePolicy, QDoubleSpinBox, QSpinBox, QComboBox
+    QSizePolicy, QDoubleSpinBox, QSpinBox, QComboBox, QSlider
 )
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QColor
@@ -266,6 +266,9 @@ class TrackerBenchmarkView(QWidget):
         self.last_results: Optional[Dict[str, Any]] = None
         self.current_video_path: Optional[str] = None
         self.last_frame: Optional[np.ndarray] = None
+        # Band half-width h in absolute pixels. 0 = band off, which is the pure
+        # line-crossing path every existing benchmark number was measured on.
+        self.band_half_width: int = 0
         self.benchmark_worker: Optional[BenchmarkWorker] = None
         self.single_worker: Optional[VideoWorker] = None
         self.det_video_worker: Optional[DetectionVideoWorker] = None
@@ -538,6 +541,30 @@ class TrackerBenchmarkView(QWidget):
         line_btn_box.addWidget(btn_del_line)
         line_btn_box.addWidget(btn_clear_lines)
         col1_layout.addLayout(line_btn_box)
+
+        # Counting Band width. The band turns the drawn line into a finite-width
+        # region and makes traversal a percentage rather than a yes/no crossing.
+        self.lbl_band_width = QLabel("Band width h: OFF (line crossing)")
+        self.lbl_band_width.setStyleSheet("color: #C084FC; font-size: 11px; font-weight: bold;")
+        col1_layout.addWidget(self.lbl_band_width)
+
+        self.slider_band_width = QSlider(Qt.Orientation.Horizontal)
+        self.slider_band_width.setMinimum(0)
+        self.slider_band_width.setMaximum(200)
+        self.slider_band_width.setSingleStep(1)
+        self.slider_band_width.setPageStep(5)
+        self.slider_band_width.setValue(self.band_half_width)
+        self.slider_band_width.setToolTip(
+            "Half-width h of the counting band, in pixels. 0 disables the band."
+            "\n\n"
+            "The band samples points rather than testing segment crossings, so a "
+            "band thinner than one frame of vehicle motion is jumped over and the "
+            "vehicle is never evidenced. h must be at least ~5x the fastest "
+            "per-frame displacement (roughly 60-70px at 12-14 px/frame) or "
+            "vehicles will be under-counted."
+        )
+        self.slider_band_width.valueChanged.connect(self._on_band_width_changed)
+        col1_layout.addWidget(self.slider_band_width)
 
         # Direction Visual Legend Box
         dir_legend = QFrame()
@@ -1362,6 +1389,12 @@ class TrackerBenchmarkView(QWidget):
         for t_name in ["Custom Tracker", "BoT-SORT", "OC-SORT", "TrackTrack", "BoostTrack++"]:
             self._create_progress_row(t_name, exec_layout, color="#34D399")
 
+        # 3. Lane Identification. It runs post-loop as one blocking call inside
+        # LaneDetector, which this code must not modify, so there is no percentage
+        # to report - the bar runs indeterminate while it works rather than faking
+        # a number.
+        self._create_progress_row("Lane Identification", exec_layout, color="#C084FC")
+
         self.content_layout.addWidget(grp_exec)
 
     def _create_progress_row(self, label: str, parent_layout: QVBoxLayout, color: str = "#0284C7"):
@@ -1626,7 +1659,8 @@ class TrackerBenchmarkView(QWidget):
             if not ok_dir:
                 direction = "both"
 
-            line = CountingLine(line_name, (x1, y1), (x2, y2), direction=direction)
+            line = CountingLine(line_name, (x1, y1), (x2, y2), direction=direction,
+                                band_half_width=float(self.band_half_width))
             self.counting_engine.add_line(line)
             self.gt_manager.sync_with_counting_lines(self.counting_engine.lines)
 
@@ -1634,6 +1668,28 @@ class TrackerBenchmarkView(QWidget):
             self._update_gt_status_label()
             if self.last_frame is not None:
                 self._render_canvas_frame(self.last_frame)
+
+    def _on_band_width_changed(self, value: int):
+        """
+        Apply h to every existing line and to lines drawn afterwards.
+
+        Rebuilding a band discards the evidence gathered at the old width, so this
+        is blocked while a benchmark is in flight rather than silently resetting
+        the counting state mid-run.
+        """
+        if self.benchmark_worker is not None or self.single_worker is not None:
+            self.slider_band_width.setValue(self.band_half_width)
+            return
+
+        self.band_half_width = int(value)
+        if self.band_half_width <= 0:
+            self.lbl_band_width.setText("Band width h: OFF (line crossing)")
+        else:
+            self.lbl_band_width.setText(f"Band width h: {self.band_half_width} px")
+
+        self.counting_engine.set_band_half_width(float(self.band_half_width))
+        if self.last_frame is not None:
+            self._render_canvas_frame(self.last_frame)
 
     def _edit_selected_line(self):
         lines = self.counting_engine.lines
@@ -1814,6 +1870,7 @@ class TrackerBenchmarkView(QWidget):
         )
 
         self.benchmark_worker.phase_changed.connect(self.set_phase)
+        self.benchmark_worker.stage_changed.connect(self.set_stage)
         self.benchmark_worker.progress_updated.connect(self.update_progress)
         self.benchmark_worker.tracker_failed.connect(lambda t, reason: app_logger.warning(f"Tracker {t} failed: {reason}"))
         self.benchmark_worker.benchmark_finished.connect(self._on_benchmark_completed)
@@ -1837,6 +1894,23 @@ class TrackerBenchmarkView(QWidget):
             self.progress_bars[prog_key].setValue(int(percent))
         if prog_key in self.prog_labels:
             self.prog_labels[prog_key].setText(f"{fps:.1f} FPS")
+
+    def set_stage(self, stage: str, status: str):
+        """
+        Drive an indeterminate bar for a stage that reports no percentage.
+        status: running | done | failed.
+        """
+        bar = self.progress_bars.get(stage)
+        lbl = self.prog_labels.get(stage)
+        if bar is None:
+            return
+        if status == "running":
+            bar.setRange(0, 0)            # Qt's busy indicator
+            if lbl: lbl.setText("working...")
+        else:
+            bar.setRange(0, 100)
+            bar.setValue(100 if status == "done" else 0)
+            if lbl: lbl.setText("done" if status == "done" else "failed")
 
     def _on_benchmark_completed(self, summary: dict):
         self.btn_run_benchmark.setEnabled(True)

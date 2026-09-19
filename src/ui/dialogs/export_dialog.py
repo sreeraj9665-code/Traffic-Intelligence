@@ -54,10 +54,10 @@ class ExportDialog(QDialog):
         self.chk_json = QCheckBox("JSON COCO/TrafficVision Format (*.json)")
         self.chk_json.setChecked(True)
 
-        self.chk_pdf = QCheckBox("Professional Publication PDF Report (*.pdf)")
+        self.chk_pdf = QCheckBox("Unified PDF Report - detector classes + RBML profile, per line and per lane (*.pdf)")
         self.chk_pdf.setChecked(True)
 
-        self.chk_rbml = QCheckBox("Generate RBML Specific Reports (*_RBML_report.pdf, *_RBML_summary.csv, etc.)")
+        self.chk_rbml = QCheckBox("RBML machine-readable exports (*_RBML_summary.csv, *_RBML_data.json)")
         self.chk_rbml.setChecked(True)
         self.chk_rbml.setStyleSheet("color: #38BDF8; font-weight: bold;")
 
@@ -103,10 +103,9 @@ class ExportDialog(QDialog):
             )
 
         if self.chk_rbml.isChecked():
-            ReportGenerator.generate_rbml_pdf_report(
-                self.project_name, "Traffic Stream", self.model_name,
-                self.summary_metrics, f"{export_dir}/{base}_RBML_report.pdf"
-            )
+            # The RBML report is now a section of the unified PDF, so a separate
+            # PDF is not written - it would be the same document under another
+            # name. The RBML machine-readable exports still stand alone.
             ExportManager.export_rbml_csv(self.summary_metrics, f"{export_dir}/{base}_RBML_summary.csv")
             ExportManager.export_rbml_json(self.summary_metrics, f"{export_dir}/{base}_RBML_data.json")
 

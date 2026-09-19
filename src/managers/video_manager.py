@@ -137,6 +137,7 @@ class VideoWorker(QThread):
     without locking up the PySide6 UI thread.
     """
     frame_processed = Signal(np.ndarray, list, int, float, float)  # annotated_frame, detections, frame_idx, fps, progress_percent
+    stage_changed = Signal(str, str)  # stage name, status: running | done | failed
     processing_finished = Signal(dict)  # analytics_summary
     error_occurred = Signal(str, str, str)  # problem, reason, fix
 
@@ -222,7 +223,9 @@ class VideoWorker(QThread):
             tracked_dets = self.tracker_engine.update(filtered_dets)
             
             # 4. Line Crossing & Zone Count
-            self.counting_engine.update(tracked_dets, self.tracker_engine.get_trails())
+            self.counting_engine.update(tracked_dets, self.tracker_engine.get_trails(),
+                                        frame_index=frame_idx,
+                                        timestamp=(frame_idx / max(1.0, video_fps)))
             
             t1 = time.time()
             inf_time_ms = (t1 - t0) * 1000.0
@@ -283,6 +286,49 @@ class VideoWorker(QThread):
                 forward_class_counts[cls_name] = forward_class_counts.get(cls_name, 0) + cnt
             for cls_name, cnt in line.reverse_class_counts.items():
                 reverse_class_counts[cls_name] = reverse_class_counts.get(cls_name, 0) + cnt
+
+        # Per-crossing audit rows, flattened across every line. Phase A of the
+        # reporting work: lane, subclass and band-verdict tables all join on this.
+        crossing_events = []
+        for line in self.counting_engine.lines:
+            crossing_events.extend(getattr(line, "crossing_events", []))
+        summary["crossing_events"] = crossing_events
+
+        # Lane discovery runs here, post-loop, over the completed detections log -
+        # the same way the benchmark path does it. There is no lane during the
+        # per-frame loop, so every lane figure in the report comes from this pass.
+        summary["lanes"] = []
+        summary["lane_attribution"] = {}
+        try:
+            self.stage_changed.emit("Lane Identification", "running")
+            from src.lane_identification.lane_detector import LaneDetector
+            from src.core import lane_attribution
+
+            lane_detector = LaneDetector({"lane_method": "clustering"})
+            discovered = lane_detector.detect_lanes(
+                self.analytics_engine.detection_history,
+                video_id=Path(self.video_path).stem,
+                frame_size=(width, height)
+            )
+            summary["lanes"] = lane_detector.to_lanes_json_dict(
+                video_id=Path(self.video_path).stem).get("lanes", [])
+            summary["lane_attribution"] = lane_attribution.attribute_crossings(
+                crossing_events, lane_detector)
+            lane_attribution.attribute_band_evidence(
+                self.counting_engine.lines, lane_detector)
+
+            lanes_dir = Path(self.output_structure["reports_folder"])
+            lane_detector.export_lanes_json(str(lanes_dir / "lanes.json"),
+                                            video_id=Path(self.video_path).stem)
+            lane_detector.export_track_assignments_csv(
+                str(lanes_dir / "track_lane_assignment.csv"))
+            summary["lane_images"] = ExportManager.export_lane_images(
+                lane_detector, str(lanes_dir / "lane_images"))
+            app_logger.info("Lane identification found %d lanes" % len(discovered))
+            self.stage_changed.emit("Lane Identification", "done")
+        except Exception as lane_ex:
+            app_logger.warning("Lane identification failed: %s" % lane_ex)
+            self.stage_changed.emit("Lane Identification", "failed")
 
         summary["line_summary"] = line_summary
         summary["line_class_counts"] = line_class_counts
