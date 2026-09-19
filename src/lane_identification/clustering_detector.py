@@ -262,24 +262,69 @@ class LaneClusteringDetector:
             pts_list = [s['P'] for s, l in zip(S, lab_a) if l == m_id]
             return np.vstack(pts_list) if pts_list else np.zeros((1, 2))
 
-        corr_map = {m: m for m in moves}
+        # Corridor linking. Two properties this needs that a first-match pass over
+        # raw pixel distance does not have:
+        #
+        # 1. DEPTH-INVARIANT DISTANCE. Under perspective the pixel gap between two
+        #    fixed lines grows with depth. Measured on real footage, the gap between
+        #    opposing carriageways ran 104px near the horizon and 415px at the bottom
+        #    of frame - a 4x spread. A single pixel threshold therefore splits one
+        #    carriageway in two purely by which part of the frame each half occupies.
+        #    Where a horizon is available the distance is divided by depth below it,
+        #    then rescaled at the median depth, so the gate is scale-free and keeps
+        #    its existing calibration on footage with no strong perspective gradient.
+        #
+        # 2. TRANSITIVITY. Linking to the first larger movement and breaking is not
+        #    transitive: two halves of one road that each match a bridging movement
+        #    can still land in different corridors, and nothing reconciles them. Every
+        #    compatible pair is unioned instead.
+        move_pts = {m: get_move_points(m) for m in moves}
+        move_head = {m: get_move_heading(m) for m in moves}
+
+        all_y = np.concatenate([s_i['P'][:, 1] for s_i in S]) if S else np.array([0.0])
+        y_ref = float(np.median(all_y))
+        depth_ref = (y_ref - y0_horizon) if y0_horizon is not None else None
+        use_depth_gate = depth_ref is not None and depth_ref > 1.0
+
+        def corridor_distance(pts_a: np.ndarray, pts_b: np.ndarray) -> float:
+            """Median separation, expressed in pixels at the reference depth."""
+            d = cKDTree(pts_b).query(pts_a)[0]
+            if not use_depth_gate:
+                return float(np.median(d))
+            depth = np.maximum(1.0, pts_a[:, 1] - y0_horizon)
+            return float(np.median(d / depth)) * depth_ref
+
+        parent = {m: m for m in moves}
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(x: int, y: int) -> None:
+            rx, ry = find(x), find(y)
+            if rx != ry:
+                parent[ry] = rx
+
         for i, a_move in enumerate(moves):
             for b_move in moves[:i]:
                 try:
-                    dot_val = abs(float(get_move_heading(a_move) @ get_move_heading(b_move)))
-                    if dot_val > 0.9:
-                        pts_b = get_move_points(b_move)
-                        pts_a = get_move_points(a_move)
-                        med_dist = float(np.median(cKDTree(pts_b).query(pts_a)[0]))
-                        if med_dist < corr_dist:
-                            corr_map[a_move] = corr_map[b_move]
-                            break
+                    dot_val = abs(float(move_head[a_move] @ move_head[b_move]))
+                    if dot_val <= 0.9:
+                        continue
+                    if corridor_distance(move_pts[a_move], move_pts[b_move]) < corr_dist:
+                        union(b_move, a_move)
                 except Exception:
                     continue
 
         corridors: Dict[int, List[int]] = {}
-        for m, c in corr_map.items():
-            corridors.setdefault(c, []).append(m)
+        for m in moves:
+            corridors.setdefault(find(m), []).append(m)
+        app_logger.info(
+            "Lane clustering: %d movements -> %d corridors (depth-normalised gate: %s)"
+            % (len(moves), len(corridors), "on" if use_depth_gate else "off (no horizon)")
+        )
 
         # ---------- 3. Stage B: Lateral GMM Lane Discovery ----------
         lanes_out: List[Dict[str, Any]] = []
