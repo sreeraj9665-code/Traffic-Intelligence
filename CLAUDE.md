@@ -88,6 +88,29 @@ for exactly this reason. `analytics_engine` consumes nothing from counting.
 - `ProjectManager.data["counting_lines"]` is declared but never read or written.
   Counting-line persistence does not exist yet.
 
+## Camera calibration
+
+`calibration/sjcam_sj4000air_1080p.json` holds the fisheye intrinsics for the
+survey rig (SJCAM SJ4000 Air, 14 ft tripod, 1080p). Read it through
+`src/core/camera_calibration.py` -- never parse the JSON by hand, and never
+assume the principal point is the frame centre, because on this camera it is
+89 px off. Full background in `docs/camera-calibration.md`.
+
+Nothing in the pipeline consumes it yet. Two rules if you start:
+
+- **Undistort points, not frames.** Detection and tracking run on raw pixels;
+  only the geometry layer sees corrected coordinates. This is what lets the
+  calibration apply retroactively to detection CSVs already on disk.
+- **The validity radius is not advisory.** The fitted polynomial is not
+  invertible past r = 0.8224, and `undistortPoints` goes from exact to ~8500 px
+  wrong in one step. `undistort_points` returns NaN outside r = 0.78 and
+  `undistort_track` rejects the whole trajectory; both are deliberate. Loosening
+  `min_fraction` roughly doubles the track count and roughly doubles the
+  trajectory bend.
+
+Intrinsics belong to a capture mode, not a camera. `load_for(w, h)` returns None
+for anything that is not 1080p; 720p120 needs its own calibration run.
+
 ## Environment
 
 Windows, Python 3.10, CUDA optional. `requirements.txt` now declares `scipy` and

@@ -69,3 +69,11 @@ tests/tmp_test_output/
 *~
 .DS_Store
 Thumbs.db
+
+# Calibration source footage (1.1 GB of board video + the stills cut from it).
+# The fitted result is committed in calibration/; see docs/camera-calibration.md
+# for how to re-run tools/calibrate_camera.py against a fresh capture.
+Camera callibration Video/
+
+# Vehicle reference geometry (heavy source meshes)
+Auto 3D model/
