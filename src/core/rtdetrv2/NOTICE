@@ -1,0 +1,14 @@
+The following files in this directory are vendored from the RT-DETR project
+(https://github.com/lyuwenyu/RT-DETR), licensed under the Apache License 2.0:
+
+    rtdetr.py, hybrid_encoder.py, rtdetrv2_decoder.py, rtdetr_postprocessor.py,
+    utils.py, denoising.py, box_ops.py, presnet.py, common.py
+
+They are unmodified except for one import line per file, where
+`from ...core import register` is redirected to the local `_register` shim so
+the upstream YAML configuration framework is not required.
+
+_register.py, builder.py and __init__.py are original to this project.
+
+Model weights (UVH-26-MV-RT-DETRv2-X) are from the Urban Vision Hackathon
+dataset release by AIM@IISc and carry their own licence terms.

@@ -332,6 +332,134 @@ class YOLOv11Driver(BaseInferenceDriver):
             return [[] for _ in images]
 
 
+class RTDETRv2Driver(BaseInferenceDriver):
+    """
+    Native RT-DETRv2 driver for the UVH-26 checkpoints.
+
+    These weights are a lyuwenyu/RT-DETR training checkpoint - a bare state dict
+    plus optimiser state - not an Ultralytics checkpoint. Ultralytics refuses
+    them outright ("references types outside the supported Ultralytics
+    checkpoint format"), so the architecture is built explicitly from the
+    vendored modules in src/core/rtdetrv2 and the weights loaded strictly.
+
+    Two details this checkpoint does NOT share with the YOLO ones:
+
+      * It runs at 640x640. RT-DETR generates its position embeddings for
+        eval_spatial_size; feeding 1280 degrades the output badly.
+      * Its head has 15 outputs for 14 classes - COCO-style 1-based ids with
+        index 0 unused. Label i therefore maps to class_names[i - 1]. This was
+        confirmed against the YOLOv11-X detections on the same footage, where
+        the two orderings differ on every single index.
+    """
+
+    def __init__(self, model_path: str, config_path: str, device: str = "cuda",
+                 conf_thresh: float = 0.55, iou_thresh: float = 0.45,
+                 class_names: List[str] = None):
+        super().__init__(model_path, config_path, device, conf_thresh, iou_thresh, class_names)
+        self.model = None
+        self.postprocessor = None
+        self.label_offset = 1
+        self.eval_size = (640, 640)
+
+    def load_model(self) -> bool:
+        try:
+            import torch
+            from src.core.rtdetrv2 import load_checkpoint, build_postprocessor, EVAL_SPATIAL_SIZE
+
+            if not os.path.exists(self.model_path):
+                app_logger.error(f"RT-DETRv2 weights not found: {self.model_path}")
+                return False
+
+            self.model = load_checkpoint(self.model_path, map_location="cpu").to(self.device).eval()
+            n_out = int(self.model.decoder.dec_score_head[0].weight.shape[0])
+            self.postprocessor = build_postprocessor(num_classes=n_out)
+            self.eval_size = tuple(EVAL_SPATIAL_SIZE)
+
+            # 15 head outputs for 14 named classes means index 0 is unused.
+            self.label_offset = 1 if n_out == len(self.class_names) + 1 else 0
+            if n_out not in (len(self.class_names), len(self.class_names) + 1):
+                app_logger.error(
+                    f"RT-DETRv2 head has {n_out} outputs but {len(self.class_names)} class "
+                    f"names are configured; refusing to guess the mapping")
+                return False
+
+            self.is_loaded = True
+            app_logger.info(
+                f"Loaded RT-DETRv2 from {self.model_path} on {self.device} "
+                f"({n_out} head outputs, label offset {self.label_offset}, "
+                f"eval size {self.eval_size})")
+            return True
+        except Exception as e:
+            app_logger.error(f"Failed to load RT-DETRv2 model: {e}")
+            self.is_loaded = False
+            return False
+
+    def _class_name(self, label: int) -> str:
+        idx = label - self.label_offset
+        if 0 <= idx < len(self.class_names):
+            return self.class_names[idx]
+        return f"class_{label}"
+
+    def predict_batch(self, images: List[np.ndarray]) -> List[List[Detection]]:
+        if not self.is_loaded or self.model is None or not images:
+            return [[] for _ in images]
+        try:
+            import torch
+            W, H = self.eval_size[1], self.eval_size[0]
+            batch, sizes = [], []
+            for im in images:
+                h0, w0 = im.shape[:2]
+                rgb = cv2.cvtColor(cv2.resize(im, (W, H)), cv2.COLOR_BGR2RGB)
+                batch.append(torch.from_numpy(rgb).permute(2, 0, 1).float().div_(255.0))
+                sizes.append([float(w0), float(h0)])
+
+            x = torch.stack(batch).to(self.device)
+            st = torch.tensor(sizes, dtype=torch.float32, device=self.device)
+            with torch.no_grad():
+                results = self.postprocessor(self.model(x), st)
+
+            out = []
+            for idx, res in enumerate(results):
+                dets = []
+                img_h, img_w = images[idx].shape[:2]
+                frame_area = float(img_h * img_w) if (img_h > 0 and img_w > 0) else 1.0
+                labels = res["labels"].detach().cpu().numpy()
+                boxes = res["boxes"].detach().cpu().numpy()
+                scores = res["scores"].detach().cpu().numpy()
+
+                for i in range(len(labels)):
+                    conf_val = float(scores[i])
+                    if conf_val < max(self.conf_thresh, self.min_conf_floor):
+                        continue
+                    bx = [float(v) for v in boxes[i].tolist()]
+                    bw = max(0.0, bx[2] - bx[0])
+                    bh = max(0.0, bx[3] - bx[1])
+                    area = bw * bh
+                    area_pct = (area / frame_area) * 100.0
+
+                    if self.max_box_area_pct is not None and area_pct > self.max_box_area_pct:
+                        continue
+                    if self.min_box_area_pct is not None and area_pct < self.min_box_area_pct:
+                        continue
+                    if self.max_box_area is not None and area > self.max_box_area:
+                        continue
+                    if self.min_box_area is not None and area < self.min_box_area:
+                        continue
+
+                    c_id = int(labels[i])
+                    dets.append(Detection(
+                        box=bx,
+                        class_id=max(0, c_id - self.label_offset),
+                        class_name=self._class_name(c_id),
+                        confidence=conf_val,
+                    ))
+                out.append(dets)
+            return out
+        except Exception as e:
+            app_logger.error(f"RT-DETRv2 inference error: {e}")
+            return [[] for _ in images]
+
+
 class RTDETRDriver(BaseInferenceDriver):
     """
     Dedicated inference driver for RT-DETRv2 / RT-DETR models.
@@ -344,7 +472,17 @@ class RTDETRDriver(BaseInferenceDriver):
     def load_model(self) -> bool:
         try:
             from ultralytics import RTDETR
-            path_to_use = self.model_path if os.path.exists(self.model_path) and self.model_path.endswith(".pt") else "rtdetr-x.pt"
+            # Substituting stock COCO weights for a missing fine-tuned checkpoint
+            # is never the right answer: it produces a model that runs happily and
+            # reports COCO classes, which silently invalidates every downstream
+            # stage. Refuse instead.
+            if not (os.path.exists(self.model_path) and self.model_path.endswith((".pt", ".pth"))):
+                app_logger.error(
+                    f"RT-DETR weights missing or unusable: {self.model_path}. "
+                    f"Refusing to fall back to COCO-pretrained rtdetr-x.pt.")
+                self.is_loaded = False
+                return False
+            path_to_use = self.model_path
             self.rtdetr_model = RTDETR(path_to_use)
             self.is_loaded = True
             app_logger.info(f"Loaded native RT-DETR model ({path_to_use}) on {self.device}")
@@ -556,7 +694,12 @@ class UnifiedInferenceEngine:
 
         app_logger.info(f"Initializing {architecture} model driver for {model_id}")
         
-        if "RT-DETR" in architecture or "rtdetr" in model_id.lower():
+        if "RT-DETRv2" in architecture or "rtdetrv2" in model_id.lower():
+            # UVH-26 RT-DETRv2 weights are native lyuwenyu checkpoints, which
+            # Ultralytics cannot read. RTDETRDriver would silently fall back to
+            # COCO weights; this one loads them properly or fails loudly.
+            driver = RTDETRv2Driver(weight_path, config_path, self.device, self.conf_thresh, self.iou_thresh, self.class_names)
+        elif "RT-DETR" in architecture or "rtdetr" in model_id.lower():
             driver = RTDETRDriver(weight_path, config_path, self.device, self.conf_thresh, self.iou_thresh, self.class_names)
         elif architecture.startswith("YOLOv11") or weight_path.endswith(".pt"):
             driver = YOLOv11Driver(weight_path, config_path, self.device, self.conf_thresh, self.iou_thresh, self.class_names)
