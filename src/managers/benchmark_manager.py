@@ -504,6 +504,18 @@ class BenchmarkWorker(QThread):
                                     for e in getattr(l, "crossing_events", [])],
             }
 
+            # Length-based subclassification (LCV/UCV, HCV/MAV), post-loop over the
+            # completed detections log - it needs every two-wheeler in the video to
+            # build its local scale reference.
+            summary_metrics["subclassification"] = {}
+            try:
+                from src.core import subclassification
+                summary_metrics["subclassification"] = subclassification.run(
+                    tracker_detections_log,
+                    (video_metadata.get("width", 1920), video_metadata.get("height", 1080)))
+            except Exception as sub_ex:
+                app_logger.warning(f"Subclassification failed for {tracker_name}: {sub_ex}")
+
             # Automatic Lane Identification (lanes.json, track_lane_assignment.csv, lanes_overlay.png, etc.)
             discovered_lanes: List[Any] = []
             try:

@@ -294,6 +294,23 @@ class VideoWorker(QThread):
             crossing_events.extend(getattr(line, "crossing_events", []))
         summary["crossing_events"] = crossing_events
 
+        # Length-based subclassification (LCV/UCV, HCV/MAV). Runs post-loop over
+        # the same completed detections log the lane pass uses, because it needs
+        # every two-wheeler in the video to build its local scale reference - the
+        # per-frame loop has only the current frame.
+        summary["subclassification"] = {}
+        try:
+            from src.core import subclassification
+            summary["subclassification"] = subclassification.run(
+                self.analytics_engine.detection_history, (width, height))
+            st = summary["subclassification"].get("stats", {})
+            app_logger.info(
+                "Subclassification measured %s of %s tracks (%s%%) against %s probe tracks"
+                % (st.get("tracks_measured", 0), st.get("tracks_considered", 0),
+                   st.get("coverage_pct", 0), st.get("probe_tracks", 0)))
+        except Exception as sub_ex:
+            app_logger.warning("Subclassification failed: %s" % sub_ex)
+
         # Lane discovery runs here, post-loop, over the completed detections log -
         # the same way the benchmark path does it. There is no lane during the
         # per-frame loop, so every lane figure in the report comes from this pass.

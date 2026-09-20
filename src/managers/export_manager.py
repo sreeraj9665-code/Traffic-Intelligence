@@ -203,6 +203,40 @@ class ExportManager:
                  {"Fuel Group": "", "RBML Category": "Excluded (bicycle)", "Count": T["rbml_excluded"], "Split Pending": ""}]
         pd.DataFrame(rows).to_excel(writer, sheet_name="RBML Fuel Profile", index=False)
 
+        # Per-vehicle measured lengths behind the LCV/UCV and HCV/MAV split. The
+        # PDF prints only the longest 25 and points here for the rest, so this
+        # sheet has to carry every row including the ones that failed to measure -
+        # the failures are how a reader judges the split's coverage.
+        st = T.get("sub_stats") or {}
+        if st:
+            meta = [{"Field": "Probe class", "Value": st.get("probe_class", "")},
+                    {"Field": "Probe length (m)", "Value": st.get("probe_length_m", "")},
+                    {"Field": "Probe tracks", "Value": st.get("probe_tracks", 0)},
+                    {"Field": "Probe observations", "Value": st.get("probe_observations", 0)},
+                    {"Field": "Tracks considered", "Value": st.get("tracks_considered", 0)},
+                    {"Field": "Tracks measured", "Value": st.get("tracks_measured", 0)},
+                    {"Field": "Coverage %", "Value": st.get("coverage_pct", 0.0)},
+                    {"Field": "Median reference distance (px)",
+                     "Value": st.get("median_ref_distance_px", "")},
+                    {"Field": "LCV/UCV threshold (measured m)",
+                     "Value": st.get("lcv_ucv_threshold_m", "")},
+                    {"Field": "HCV/MAV threshold (measured m)",
+                     "Value": st.get("hcv_mav_threshold_m", "")},
+                    {"Field": "Note", "Value": "Lengths are MEASURED metres - a ratio to "
+                                               "two-wheelers passing the same patch of image, "
+                                               "not absolute metres."}]
+            pd.DataFrame(meta).to_excel(writer, sheet_name="Vehicle Lengths", index=False)
+            detail = sorted(T.get("sub_results") or [],
+                            key=lambda r: (not r.get("ok"), -r.get("length_m", 0.0)))
+            if detail:
+                pd.DataFrame([{"Track": r["track_id"], "Detector class": r["class_name"],
+                               "Measured m": r["length_m"], "Subclass": r["label"] or "",
+                               "Ref distance px": r["ref_distance_px"],
+                               "Local spread": r["spread"], "Measured": r["ok"],
+                               "Reason": r["reason"]} for r in detail]).to_excel(
+                    writer, sheet_name="Vehicle Lengths", index=False,
+                    startrow=len(meta) + 2)
+
         if not T["has_events"]:
             return
 

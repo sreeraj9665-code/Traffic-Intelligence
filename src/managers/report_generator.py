@@ -51,7 +51,35 @@ def build_tables(summary: Dict[str, Any]) -> Dict[str, Any]:
     if events and not cls_total:
         cls_total = dict(Counter(e["class_name"] for e in events))
     t["class_counts"] = cls_total
-    t["rbml"] = RBML.aggregate(cls_total)
+
+    # Length-based subclassification, if the run produced it. `by_track` keys
+    # arrive as strings when the summary has been through JSON, so normalise.
+    sub = summary.get("subclassification") or {}
+    t["sub_stats"] = sub.get("stats") or {}
+    t["sub_results"] = sub.get("results") or []
+    by_track: Dict[Any, str] = {}
+    for k, v in (sub.get("by_track") or {}).items():
+        try:
+            by_track[int(k)] = v
+        except (TypeError, ValueError):
+            by_track[k] = v
+    t["sub_by_track"] = by_track
+
+    # Recount subclasses from the crossing rows rather than reusing the track
+    # counts: a track that crossed two lines is two crossings, and every other
+    # figure in this report is per crossing.
+    sub_counts: Dict[str, Dict[str, int]] = {}
+    if by_track:
+        for e in events:
+            lab = by_track.get(e.get("track_id"))
+            if not lab:
+                continue
+            cn = e["class_name"]
+            sub_counts.setdefault(cn, {})
+            sub_counts[cn][lab] = sub_counts[cn].get(lab, 0) + 1
+    t["sub_counts"] = sub_counts
+
+    t["rbml"] = RBML.aggregate(cls_total, sub_counts)
     t["rbml_groups"] = RBML.group_totals(cls_total)
     t["rbml_excluded"] = RBML.excluded_total(cls_total)
 
@@ -74,9 +102,9 @@ def build_tables(summary: Dict[str, Any]) -> Dict[str, Any]:
     t["lane_class"] = Counter((_lane_label(e.get("lane_id")), e["class_name"]) for e in events)
     t["lane_rbml"] = Counter()
     for e in events:
-        m = RBML.map_class(e["class_name"])
-        if m:
-            t["lane_rbml"][(_lane_label(e.get("lane_id")), m[1])] += 1
+        cat = RBML.category_for(e["class_name"], by_track.get(e.get("track_id")))
+        if cat:
+            t["lane_rbml"][(_lane_label(e.get("lane_id")), cat)] += 1
     t["lane_totals"] = Counter(_lane_label(e.get("lane_id")) for e in events)
     return t
 
@@ -202,6 +230,7 @@ class ReportGenerator:
 
             ReportGenerator._s_summary(story, S, summary_metrics, T)
             ReportGenerator._s_rbml(story, S, T)
+            ReportGenerator._s_subclass(story, S, T)
             ReportGenerator._s_classes(story, S, T)
             ReportGenerator._s_direction(story, S, T)
             ReportGenerator._s_lines(story, S, summary_metrics, T)
@@ -272,8 +301,59 @@ class ReportGenerator:
         im = _img(CB.bar_h(list(agg.keys()), list(agg.values())))
         if im:
             story.append(im)
-        for note in RBML.footnotes():
+        for note in RBML.footnotes(T.get("sub_stats")):
             story.append(Paragraph("* " + note, S["note"]))
+
+    @staticmethod
+    def _s_subclass(story, S, T):
+        """
+        The measured lengths behind the LCV/UCV and HCV/MAV split.
+
+        Printed because the split is the one figure in this report that rests on
+        a measurement rather than a count, and a reader has to be able to see
+        how well it was measured before trusting the rows above.
+        """
+        from reportlab.platypus import Paragraph, Spacer
+        st = T.get("sub_stats") or {}
+        if not st:
+            return
+        story.append(Paragraph("2a. Vehicle Length Measurement (LCV/UCV, HCV/MAV)", S["h2"]))
+        if not st.get("usable"):
+            story.append(Paragraph(
+                "No usable local scale reference in this footage, so LCV and Truck "
+                "are reported unsplit.", S["body"]))
+            return
+
+        story.append(_table([
+            ["Probe class", st.get("probe_class", "-"),
+             "Probe length", "%.1f m" % st.get("probe_length_m", 0.0)],
+            ["Probe tracks", "%d" % st.get("probe_tracks", 0),
+             "Probe observations", "%d" % st.get("probe_observations", 0)],
+            ["Tracks measured", "%d of %d" % (st.get("tracks_measured", 0),
+                                              st.get("tracks_considered", 0)),
+             "Coverage", "%.0f%%" % st.get("coverage_pct", 0.0)],
+            ["Median reference distance", "%.0f px" % st.get("median_ref_distance_px", 0),
+             "Thresholds", "%.1f / %.1f measured m" % (st.get("lcv_ucv_threshold_m", 0),
+                                                       st.get("hcv_mav_threshold_m", 0))],
+        ], [150, 110, 130, 110], head=False, align_right_from=1))
+        story.append(Spacer(1, 6))
+
+        rows = [r for r in (T.get("sub_results") or []) if r.get("ok")]
+        if rows:
+            rows.sort(key=lambda r: -r.get("length_m", 0.0))
+            head = [["Track", "Detector class", "Measured m", "Ref dist px", "Subclass"]]
+            body = [["%s" % r["track_id"], r["class_name"], "%.2f" % r["length_m"],
+                     "%.0f" % r["ref_distance_px"], r["label"]] for r in rows[:25]]
+            story.append(_table(head + body, [70, 120, 100, 100, 90]))
+            if len(rows) > 25:
+                story.append(Paragraph(
+                    "Longest 25 of %d measured vehicles shown; the full set is in "
+                    "the Excel workbook." % len(rows), S["note"]))
+        skips = st.get("skip_reasons") or {}
+        if skips:
+            story.append(Paragraph(
+                "Unmeasured: " + ", ".join("%s %d" % (k.replace("_", " "), v)
+                                           for k, v in sorted(skips.items())), S["note"]))
 
     @staticmethod
     def _s_classes(story, S, T):
@@ -549,9 +629,14 @@ class ReportGenerator:
             "Lane identification runs after the video loop over completed tracks. A "
             "crossing takes the lane of the trajectory segment passing nearest the "
             "crossing point, not the track's most frequent lane.",
-            "HCV/MAV and LCV/UCV require a measured vehicle length and are reported "
-            "combined. Length measurement needs a side-on camera: where traffic "
-            "approaches head-on, bounding-box width carries vehicle width, not length.",
+            "HCV/MAV and LCV/UCV are split by a vehicle length measured against the "
+            "two-wheelers passing the same patch of image. It is a ratio to a local "
+            "ruler, so lengths are in MEASURED metres, not metres, and are compressed "
+            "by viewing angle - more so for longer vehicles. Ordering is preserved; "
+            "absolute accuracy is not.",
+            "Vehicles with no usable local reference are reported in a separate "
+            "'(unmeasured)' row rather than being assigned to either side of a "
+            "threshold. Those rows always sum back to the detector class count.",
             "The MS/HSD split for three-wheelers and larger 4-wheelers is a fuel "
             "distinction, not a visual one, and awaits Vahan Sewa registration data.",
         ]:

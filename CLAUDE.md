@@ -88,6 +88,37 @@ for exactly this reason. `analytics_engine` consumes nothing from counting.
 - `ProjectManager.data["counting_lines"]` is declared but never read or written.
   Counting-line persistence does not exist yet.
 
+## Vehicle subclassification
+
+`LCV` -> LCV/UCV and `Truck` -> HCV/MAV, by a length measured against the
+two-wheelers passing the same patch of image. No calibration involved. Full
+background in `docs/vehicle-subclassification.md`.
+
+| File | Role |
+|---|---|
+| `src/core/vehicle_scale.py` | `LocalScaleReference` (probe field + query), `measure_tracks` |
+| `src/core/subclassification.py` | thresholds, quality gates, `run()` over a detection log |
+| `src/core/rbml_classification.py` | `aggregate(class_counts, subclasses)`, `category_for()` |
+
+Rules that are not negotiable, because the data says so:
+
+- **Two-wheeler is the only probe class.** Phase 0 tested three-wheelers and
+  rejected them: their width leaks into the box and implies a px-per-metre
+  15-25% higher, varying 0.95x to 1.45x across the frame. Do not add a second
+  probe. Do not average across classes.
+- **Lengths are MEASURED metres, not metres.** They are a ratio to a local
+  ruler, compressed by viewing angle, more so for longer vehicles. Ordering
+  survives; absolute accuracy does not. The 6.0 / 12.0 thresholds are cut points
+  on that scale and are provisional - `HCV_MAV_THRESHOLD_M` is unvalidated
+  because no footage contains a multi-axle vehicle.
+- **Unmeasured means unmeasured.** A vehicle failing any gate goes to an
+  `(unmeasured)` row, never to a side of the threshold. `aggregate()` computes
+  the residue rather than accepting it, so the rows always sum back to the
+  detector count. `TestRbmlAccounting` locks this.
+- **It runs post-loop**, over the same completed detection log lane
+  identification uses, in both `video_manager` and `benchmark_manager`. It does
+  not need the counting band and works on CSVs predating the feature.
+
 ## Camera calibration
 
 `calibration/sjcam_sj4000air_1080p.json` holds the fisheye intrinsics for the

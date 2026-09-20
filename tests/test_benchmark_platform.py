@@ -441,13 +441,15 @@ class TestBenchmarkPlatform(unittest.TestCase):
         self.assertTrue(success_traffic_pdf)
         self.assertTrue(rbml_traffic_pdf.exists())
 
-        # 4. Excel with RBML Specific Summary sheet
+        # 4. Excel with the RBML fuel-profile sheet. The sheet was renamed from
+        # "RBML Specific Summary" when the two PDFs were merged into the unified
+        # report; this assertion tracked the old name until now.
         success_excel = ExportManager.export_excel(mock_summary_metrics, [], str(excel_out))
         self.assertTrue(success_excel)
         self.assertTrue(excel_out.exists())
         import openpyxl
         wb = openpyxl.load_workbook(str(excel_out))
-        self.assertIn("RBML Specific Summary", wb.sheetnames)
+        self.assertIn("RBML Fuel Profile", wb.sheetnames)
 
         # 5. Standalone RBML CSV and JSON exports
         self.assertTrue(ExportManager.export_rbml_csv(mock_summary_metrics, str(rbml_csv)))
