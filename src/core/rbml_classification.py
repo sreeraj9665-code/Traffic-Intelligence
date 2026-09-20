@@ -53,9 +53,10 @@ C_TRUCK_UNMEASURED = "HCV / MAV (unmeasured)"
 
 # Detector class -> (below-threshold label, at-or-above label, residue row).
 # The thresholds themselves live in subclassification.py; this map only records
-# where each outcome is reported.
+# where each outcome is reported. UCV is the SMALLER vehicle (< 6 m) and LCV the
+# larger (>= 6 m), which is the reverse of the order they are usually listed in.
 SUBCLASS_ROWS: Dict[str, Tuple[str, str, str]] = {
-    "LCV": (C_LCV, C_UCV, C_LCV_UNMEASURED),
+    "LCV": (C_UCV, C_LCV, C_LCV_UNMEASURED),
     "Truck": (C_HCV, C_MAV, C_TRUCK_UNMEASURED),
 }
 
@@ -66,8 +67,8 @@ CATEGORIES: List[Tuple[str, str]] = [
     (CLUBBED, C_3W),
     (CLUBBED, C_LARGE_4W),
     (HSD, C_BUS),
-    (HSD, C_LCV),
     (HSD, C_UCV),
+    (HSD, C_LCV),
     (HSD, C_LCV_UNMEASURED),
     (HSD, C_HCV),
     (HSD, C_MAV),

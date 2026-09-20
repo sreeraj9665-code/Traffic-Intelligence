@@ -168,15 +168,29 @@ class TestSubclassSplit(unittest.TestCase):
     def _run(self, targets):
         return SUB.run(self.probe + targets, FRAME)
 
-    def test_threshold_boundary(self):
+    def test_ucv_is_the_smaller_vehicle(self):
+        """
+        Operator definition: UCV < 6 m, LCV >= 6 m.
+
+        The direction is the reverse of the order the categories are normally
+        listed in, and it was implemented backwards once. This test exists so it
+        cannot happen again silently.
+        """
         thr = SUB.LCV_UCV_THRESHOLD_M
         out = self._run(target(1, "LCV", thr - 1.0) + target(2, "LCV", thr + 1.0))
-        self.assertEqual(out["by_track"][1], "LCV")
-        self.assertEqual(out["by_track"][2], "UCV")
-
-    def test_at_threshold_is_the_upper_class(self):
-        out = self._run(target(1, "LCV", SUB.LCV_UCV_THRESHOLD_M))
         self.assertEqual(out["by_track"][1], "UCV")
+        self.assertEqual(out["by_track"][2], "LCV")
+
+    def test_at_threshold_is_the_larger_class(self):
+        """6 m exactly is LCV, not UCV: the boundary is >=, not >."""
+        out = self._run(target(1, "LCV", SUB.LCV_UCV_THRESHOLD_M))
+        self.assertEqual(out["by_track"][1], "LCV")
+
+    def test_thresholds_match_the_operator_definition(self):
+        self.assertEqual(SUB.LCV_UCV_THRESHOLD_M, 6.0)
+        self.assertEqual(SUB.HCV_MAV_THRESHOLD_M, 12.0)
+        self.assertEqual(SUB.SUBCLASS_RULES["LCV"][:2], ("UCV", "LCV"))
+        self.assertEqual(SUB.SUBCLASS_RULES["Truck"][:2], ("HCV", "MAV"))
 
     def test_truck_splits_into_hcv_and_mav(self):
         thr = SUB.HCV_MAV_THRESHOLD_M

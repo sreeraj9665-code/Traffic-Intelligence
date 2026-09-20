@@ -106,11 +106,17 @@ Rules that are not negotiable, because the data says so:
   rejected them: their width leaks into the box and implies a px-per-metre
   15-25% higher, varying 0.95x to 1.45x across the frame. Do not add a second
   probe. Do not average across classes.
-- **Lengths are MEASURED metres, not metres.** They are a ratio to a local
-  ruler, compressed by viewing angle, more so for longer vehicles. Ordering
-  survives; absolute accuracy does not. The 6.0 / 12.0 thresholds are cut points
-  on that scale and are provisional - `HCV_MAV_THRESHOLD_M` is unvalidated
-  because no footage contains a multi-axle vehicle.
+- **UCV < 6 m, LCV >= 6 m, HCV < 12 m, MAV >= 12 m** - the operator's physical
+  definitions. UCV is the SMALLER vehicle, which is the reverse of the order
+  the categories are usually listed in; it was implemented backwards once and
+  `test_ucv_is_the_smaller_vehicle` now locks the direction.
+- **The thresholds are physical metres; our measurement is not.** Lengths are a
+  ratio to a local ruler, biased by viewing angle as
+  `(cos + (W/L)*sin) / (cos + (W/L)_2W*sin)`. Wider-than-2W reads long (3W:
+  3.0-3.5 vs 2.6 true), narrower reads short (MAV about -15%). So the current
+  cuts under-detect MAV and over-detect UCV by a predictable amount. Left
+  uncorrected deliberately - fixing it needs a per-site theta. Ordering
+  survives; absolute accuracy does not.
 - **Unmeasured means unmeasured.** A vehicle failing any gate goes to an
   `(unmeasured)` row, never to a side of the threshold. `aggregate()` computes
   the residue rather than accepting it, so the rows always sum back to the

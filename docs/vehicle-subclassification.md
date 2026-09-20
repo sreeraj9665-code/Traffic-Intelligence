@@ -115,26 +115,52 @@ across sites is a real limitation, not a rounding error.
 
 ## Thresholds
 
-```python
-LCV_UCV_THRESHOLD_M = 6.0    # measured metres
-HCV_MAV_THRESHOLD_M = 12.0   # measured metres
+The operator defines these as hard **physical** lengths:
+
+| category | definition |
+|---|---|
+| **UCV** | < 6 m |
+| **LCV** | ≥ 6 m |
+| **HCV** | < 12 m |
+| **MAV** | ≥ 12 m |
+
+**UCV is the smaller vehicle and LCV the larger** — the reverse of the order the
+categories are usually listed in. This was implemented backwards until the
+definitions were confirmed; `test_ucv_is_the_smaller_vehicle` now locks it.
+
+### The bias, and its direction
+
+Because the thresholds are physical and our measurement is not, the gap between
+them is a quantifiable error. From `apparent = L·cosθ + W·sinθ`:
+
+```
+measured / true  =  (cosθ + (W/L)·sinθ) / (cosθ + (W/L)_probe·sinθ)
 ```
 
-**These are cut points on the measured scale, not physical lengths.** Apparent
-box width behaves like `L·cosθ + W·sinθ`, so a vehicle's measured length is
-compressed by an amount that depends on how elongated it is. A multi-axle
-vehicle is the most elongated thing on the road and is compressed hardest: a
-real 14 m MAV measures well under 12 m. Feeding physical lengths in as
-thresholds would be wrong in a specific, predictable direction.
+A vehicle wider relative to its length than a two-wheeler reads long; a narrower
+one reads short. The data agrees, in the right direction:
 
-Both are **provisional**:
+| class | W/L | true | measured | reads |
+|---|---|---|---|---|
+| Three-wheeler | 0.54 | 2.6 m | 3.0–3.5 | **+15–35%** |
+| Truck | 0.31 | – | – | ~neutral |
+| Bus | 0.23 | 10–12 m | 9.1–10.5 | **short** |
+| MAV | 0.17 | – | – | **shortest** |
 
-- **`HCV_MAV_THRESHOLD_M` is unvalidated.** The available footage contains no
-  multi-axle vehicles, confirmed by the footage owner. It cannot be calibrated
-  against anything. On RCP it labels 37 of 39 measured trucks HCV.
-- **`LCV_UCV_THRESHOLD_M` cuts a continuous distribution.** Phase 0 found LCV
-  lengths spanning 2.5–8.1 m with no bimodality and no shoulder. The 6 m cut is
-  a decision, not a discovered boundary.
+At the viewing angles Phase 0 fitted (~49°), a multi-axle vehicle reads about
+**−15%**. A real 12 m MAV therefore measures nearer 10.2, falls below the 12.0
+cut, and is labelled HCV.
+
+**So the current thresholds under-detect MAV and over-detect UCV, by a
+predictable amount.** They are left at the physical values deliberately:
+correcting the bias needs a per-site estimate of θ, which is a change to make
+explicitly rather than silently. Two routes exist when it is wanted — calibrate
+the correction from three-wheelers, whose 2.6 m is known, or measure true metres
+from a metric depth model.
+
+`HCV_MAV_THRESHOLD_M` also remains **unvalidated**: the available footage
+contains no multi-axle vehicles at all. On RCP it labels 37 of 39 measured
+trucks HCV.
 
 ## Unmeasured vehicles are not guessed
 

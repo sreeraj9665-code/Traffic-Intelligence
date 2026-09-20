@@ -5,43 +5,63 @@ The length comes from `vehicle_scale`, which measures every vehicle against the
 two-wheelers that passed through the same patch of image. It is a ratio to a
 local ruler, so the numbers here are **measured metres**, not metres.
 
-Why the thresholds are not physical lengths
--------------------------------------------
-Phase 0 established that apparent box width behaves like `L*cos(theta) +
-W*sin(theta)` for viewing angle theta, so a vehicle's measured length is
-compressed by an amount that depends on how elongated it is. A multi-axle
-vehicle is the most elongated thing on the road and is compressed hardest: a
-real 14 m MAV measures well under 12 m. Feeding physical lengths in as
-thresholds would therefore be wrong in a specific, predictable direction.
+The thresholds are PHYSICAL metres, our measurement is not
+-----------------------------------------------------------
+The operator's boundaries are hard physical lengths - 6 m and 12 m - so the
+mismatch between them and a measured-metre reading is a quantifiable error, not
+a matter of definition.
 
-What saves the method is that the bias is **monotonic** - at a given image
-location a longer vehicle always measures longer - so the ordering survives even
-though absolute accuracy does not. The thresholds are cut points on the measured
-scale, and they are provisional.
+Phase 0 established that apparent box width behaves like `L*cos(theta) +
+W*sin(theta)` for viewing angle theta. Measuring a target against a probe of a
+different shape therefore gives
+
+    measured / true  =  (cos + (W/L)     * sin) / (cos + (W/L)_probe * sin)
+
+so a vehicle *wider* relative to its length than a two-wheeler reads long, and a
+narrower one reads short. That is visible in the data and in the right
+direction: three-wheelers (W/L 0.54) measure 3.0-3.5 against a true 2.6 m, and
+buses (W/L 0.23) measure 9.1-10.5 against a true 10-12 m.
+
+The consequence that matters is **directional**. A multi-axle vehicle is the
+most elongated thing on the road (W/L about 0.17), so it reads SHORT - roughly
+-15% at the viewing angles Phase 0 fitted. A real 12 m MAV measures nearer 10.2,
+falls below a 12.0 cut, and is labelled HCV. **The current thresholds therefore
+under-detect MAV, and over-detect UCV, by a predictable amount.**
+
+They are left at the physical values anyway, because correcting the bias needs a
+per-site estimate of theta and that is a change to make deliberately, not
+silently. Two routes exist when it is wanted: calibrate the correction from
+three-wheelers, whose 2.6 m is known, or measure true metres directly from a
+metric depth model. Until then these are provisional and biased in a known
+direction.
 
 What is not yet established
 ---------------------------
 The footage available contains no multi-axle vehicles at all, confirmed by the
-footage owner, so `HCV_MAV_THRESHOLD_M` cannot be calibrated or validated
-against anything. At its current value it labels essentially every truck HCV,
-which is correct for this footage and unproven for any other.
+footage owner, so `HCV_MAV_THRESHOLD_M` cannot be validated against anything.
 
 Measured-metre scales also differ between sites: truck medians of 7.9 and 4.2
-measured-metres were observed on two different videos, because viewing angle
-differs. One fixed threshold across sites is a known limitation, recorded here
-rather than papered over.
+were observed on two videos, because viewing angle differs. One fixed threshold
+across sites is a known limitation, recorded here rather than papered over.
 """
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-# --- cut points, in MEASURED metres. Provisional. See module docstring. -----
+# --- cut points. The operator defines these in PHYSICAL metres: -------------
+#
+#     UCV  < 6 m       LCV  >= 6 m
+#     HCV  < 12 m      MAV  >= 12 m
+#
+# Note the direction: UCV is the SMALLER vehicle, LCV the larger. That is the
+# reverse of the order the categories are usually listed in, and it was
+# implemented backwards before the definitions were confirmed.
 LCV_UCV_THRESHOLD_M = 6.0
 HCV_MAV_THRESHOLD_M = 12.0
 
 # detector class -> (label below threshold, label at/above, threshold)
 SUBCLASS_RULES: Dict[str, Tuple[str, str, float]] = {
-    "LCV": ("LCV", "UCV", LCV_UCV_THRESHOLD_M),
+    "LCV": ("UCV", "LCV", LCV_UCV_THRESHOLD_M),
     "Truck": ("HCV", "MAV", HCV_MAV_THRESHOLD_M),
 }
 
